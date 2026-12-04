@@ -32,5 +32,19 @@ module Arel
       assert_predicate $?, :success?
       assert_equal "users", output
     end
+
+    def test_homogeneous_in_binds_work_with_arel_required_on_its_own
+      arel_load_path = $LOAD_PATH.find { |path| File.exist?(File.join(path, "arel.rb")) }
+      active_support_load_path = $LOAD_PATH.find { |path| File.exist?(File.join(path, "active_support/ractors.rb")) }
+
+      output = IO.popen(
+        [Gem.ruby, "-I", arel_load_path, "-I", active_support_load_path, "-e", 'require "arel"; print Arel::Nodes::HomogeneousIn.new([], Arel::Table.new(name: :users)[:id], :in).proc_for_binds.call(1).value_before_type_cast'],
+        err: File::NULL,
+        &:read
+      )
+
+      assert_predicate $?, :success?
+      assert_equal "1", output
+    end
   end
 end
