@@ -38,7 +38,7 @@ namespace :test do
     Rake::TestTask.new(adapter => "test:env:#{adapter}") do |t|
       t.description = "Run adapter tests for #{adapter}"
       t.libs << "test"
-      t.test_files = FileList["test/cases/**/*_test.rb"].reject { |x|
+      t.test_files = FileList["test/cases/**/*_test.rb", "test/serializers/**/*_test.rb"].reject { |x|
         (x.include?("delayed_job") && adapter != "delayed_job") ||
           (x.include?("async") && adapter != "async")
       }
