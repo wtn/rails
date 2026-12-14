@@ -244,12 +244,20 @@ module Arel # :nodoc: all
         # DISTINCT ON expressions: the rows kept for each group would depend on
         # the database.
         def check_distinct_on_order(partitions, orders)
-          orders = orders.flat_map { |order| String === order ? split_sql_list(order) : order }
-          leading = orders.first(partitions.size).map { |order| distinct_on_expression(order) }
           partitions = partitions.flat_map { |partition| String === partition ? split_sql_list(partition) : partition }
-          expected = partitions.map { |partition| distinct_on_expression(partition) }
+          remaining = []
+          partitions.each do |partition|
+            expression = distinct_on_expression(partition)
+            remaining << expression unless remaining.any? { |seen| same_distinct_on_expression?(seen, expression) }
+          end
 
-          unless leading.all? { |order| expected.any? { |partition| same_distinct_on_expression?(order, partition) } }
+          orders = orders.flat_map { |order| String === order ? split_sql_list(order) : order }
+          leading = orders.first(remaining.size).map { |order| distinct_on_expression(order) }
+
+          unless leading.all? { |order|
+            index = remaining.index { |partition| same_distinct_on_expression?(order, partition) }
+            remaining.delete_at(index) if index
+          }
             raise ArgumentError, "The order of a relation with distinct_on must start with its distinct_on columns"
           end
         end
@@ -318,8 +326,9 @@ module Arel # :nodoc: all
               distinct_on_columns(Table.new(name: $1))
             when /\A(.+)\s+AS\s+(\w+|"(?:[^"]|"")+"|`(?:[^`]|``)+`)\z/im
               [[Nodes::SqlLiteral.new($1), Nodes::SqlLiteral.new($2)]]
-            when /\A((?:["`]?\w+["`]?\.)?["`]?\w+["`]?)\s+(\w+)\z/
-              [[Nodes::SqlLiteral.new($1), column_alias($2)]]
+            when /\A(?!(?:NOT|BINARY|DISTINCT|ALL|EXISTS)\s)((?:["`]?\w+["`]?\.)?["`]?\w+["`]?)\s+(\w+|"(?:[^"]|"")+"|`(?:[^`]|``)+`)\z/i
+              alias_name = $2.start_with?('"', "`") ? Nodes::SqlLiteral.new($2) : column_alias($2)
+              [[Nodes::SqlLiteral.new($1), alias_name]]
             when /\A(?:\S+\.)?["`]?(\w+)["`]?\z/
               [[projection, column_alias($1)]]
             else

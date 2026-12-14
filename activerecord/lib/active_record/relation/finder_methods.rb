@@ -417,7 +417,7 @@ module ActiveRecord
       return false if !conditions || limit_value == 0
 
       if distinct_on_values.any?
-        return distinct_on_subquery.exists?(conditions)
+        return except(:select).distinct_on_subquery.exists?(conditions)
       end
 
       if eager_loading?
