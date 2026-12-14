@@ -216,11 +216,18 @@ class RedisAdapterTest::ListenerReconnection < ActionCable::TestCase
   INTERNAL_CHANNEL = ActionCable::SubscriptionAdapter::Redis::Listener::INTERNAL_CHANNEL
 
   class FakePubSub
+    attr_reader :closed
+
     def initialize(events)
       @events = events
+      @closed = false
     end
 
     def call(*)
+    end
+
+    def close
+      @closed = true
     end
 
     def next_event(_timeout)
@@ -494,7 +501,7 @@ class RedisAdapterTest::ListenerReconnection < ActionCable::TestCase
     assert original_thread.join(2), "the listener did not stop"
 
     listener.add_subscriber("other channel", ->(message) { messages << message }, -> { confirmations << "other channel" })
-    subscriptions = 3.times.map { pubsub.commands.pop(timeout: 2) }
+    subscriptions = 2.times.map { pubsub.commands.pop(timeout: 2) }
     assert_includes subscriptions, ["subscribe", ActionCable::SubscriptionAdapter::Redis::Listener::INTERNAL_CHANNEL]
     assert_includes subscriptions.compact.flat_map { |command| command.drop(1) }, "channel"
 
@@ -894,6 +901,150 @@ class RedisAdapterTest::ListenerReconnection < ActionCable::TestCase
 
     listener.remove_subscriber("channel", first)
     assert_not_predicate thread, :alive?
+  ensure
+    stopping&.kill
+    listener.instance_variable_get(:@thread)&.kill
+  end
+
+  test "restarting a dead listener sends one subscribe for the new channel" do
+    listener, pubsub, events = build_idle_listener
+    listener.add_subscriber("existing", ->(_message) { }, nil)
+    pubsub.idle.pop
+    events << ["subscribe", "existing", 2]
+
+    dead_thread = listener.instance_variable_get(:@thread)
+    dead_thread.kill
+    dead_thread.join
+
+    sent = pubsub.commands.size
+    confirmed = Concurrent::Event.new
+    listener.add_subscriber("new_channel", ->(_message) { }, -> { confirmed.set })
+    pubsub.idle.pop
+
+    commands = pubsub.commands.drop(sent)
+    assert_equal [["subscribe", INTERNAL_CHANNEL], ["subscribe", "existing", "new_channel"]], commands
+    events << ["subscribe", "existing", 2]
+    events << ["subscribe", "new_channel", 3]
+    assert confirmed.wait(2), "the new channel was never confirmed"
+  ensure
+    listener.instance_variable_get(:@thread)&.kill
+  end
+
+  test "subscribing while disconnected sends one subscribe on reconnect" do
+    gate = Queue.new
+    listener, pubsub, events = build_idle_listener(gate: gate)
+    listener.add_subscriber("existing", ->(_message) { }, nil)
+    gate << :connect
+    pubsub.idle.pop
+    events << ["subscribe", "existing", 2]
+    pubsub.idle.pop
+
+    events << :drop
+    wait_for(message: "listener did not reset after disconnect") do
+      listener.instance_variable_get(:@subscribed_client).nil?
+    end
+
+    sent = pubsub.commands.size
+    confirmed = Concurrent::Event.new
+    listener.add_subscriber("added_offline", ->(_message) { }, -> { confirmed.set })
+
+    gate << :connect
+    pubsub.idle.pop
+
+    commands = pubsub.commands.drop(sent)
+    assert_equal [["subscribe", INTERNAL_CHANNEL], ["subscribe", "existing", "added_offline"]], commands
+    events << ["subscribe", "existing", 2]
+    events << ["subscribe", "added_offline", 3]
+    assert confirmed.wait(2), "the offline channel was never confirmed"
+  ensure
+    listener.instance_variable_get(:@thread)&.kill
+  end
+
+  test "resubscribe acknowledgement for an already confirmed channel does not confirm a later subscriber" do
+    gate = Queue.new
+    listener, pubsub, events = build_idle_listener(gate: gate)
+    first = ->(_message) { }
+    first_confirmed = Concurrent::Event.new
+    listener.add_subscriber("channel", first, -> { first_confirmed.set })
+    gate << :connect
+    pubsub.idle.pop
+    events << ["subscribe", "channel", 2]
+    assert first_confirmed.wait(2)
+    pubsub.idle.pop
+
+    events << :drop
+    wait_for(message: "listener did not reset after disconnect") do
+      listener.instance_variable_get(:@subscribed_client).nil?
+    end
+
+    gate << :connect
+    pubsub.idle.pop
+
+    second_confirmed = Concurrent::Event.new
+    listener.remove_subscriber("channel", first)
+    listener.add_subscriber("channel", ->(_message) { }, -> { second_confirmed.set })
+
+    events << ["subscribe", "channel", 2]
+    pubsub.idle.pop
+    assert_not second_confirmed.set?, "resubscribe ack confirmed the later subscriber"
+
+    events << ["subscribe", "channel", 2]
+    assert second_confirmed.wait(2), "the later subscriber was never confirmed"
+  ensure
+    listener.instance_variable_get(:@thread)&.kill
+  end
+
+  test "a subscribe that raises a non-connection error does not leak its confirmation callback" do
+    listener, pubsub, events = build_idle_listener(executor: DroppingExecutor.new)
+    listener.add_subscriber("other channel", ->(_message) { }, nil)
+    pubsub.idle.pop
+
+    failed = false
+    pubsub.define_singleton_method(:call) do |*command|
+      if command == ["subscribe", "channel"] && !failed
+        failed = true
+        raise RedisClient::CommandError, "ERR subscribe failed"
+      end
+      super(*command)
+    end
+
+    confirmed = []
+    listener.add_subscriber("channel", ->(_message) { }, -> { confirmed << :first })
+    listener.add_subscriber("channel", ->(_message) { }, -> { confirmed << :second })
+
+    events << ["subscribe", "channel", 2]
+    pubsub.idle.pop
+
+    assert_equal [:second], confirmed
+  ensure
+    listener.instance_variable_get(:@thread)&.kill
+  end
+
+  test "shutdown while the listener is connecting closes the pubsub client" do
+    gate = Queue.new
+    entered = Queue.new
+    events = Queue.new
+    pubsub = IdlePubSub.new(events)
+    conn = Object.new
+    conn.define_singleton_method(:pubsub) do
+      entered << true
+      gate.pop
+      pubsub
+    end
+    adapter = FakeAdapter.new(conn)
+    listener = ActionCable::SubscriptionAdapter::Redis::Listener.new(adapter, { reconnect_attempts: 0 }, InlineExecutor.new)
+
+    listener.add_subscriber("channel", ->(_message) { }, nil)
+    entered.pop
+
+    stopping = Thread.new { listener.shutdown }
+    wait_for(message: "shutdown did not mark listener stopping") do
+      listener.instance_variable_get(:@stopping)
+    end
+    gate << :connect
+
+    assert stopping.join(2), "shutdown did not return"
+    assert pubsub.closed, "pubsub client was not closed on shutdown"
   ensure
     stopping&.kill
     listener.instance_variable_get(:@thread)&.kill

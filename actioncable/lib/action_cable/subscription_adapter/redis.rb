@@ -109,6 +109,7 @@ module ActionCable
             @subscribed_client = nil
 
             @when_connected = []
+            @resubscribe = false
 
             @thread = nil
             @stopping = false
@@ -125,21 +126,36 @@ module ActionCable
             # `@subscribers`. The internal subscription goes first, so no
             # UNSUBSCRIBE can reach Redis ahead of it and drop the subscription
             # count to zero.
-            @sync.synchronize do
+            stopped = @sync.synchronize do
               @subscription_lock.synchronize do
-                return if @stopping
+                if @stopping
+                  true
+                else
+                  logger&.info "Reconnected to Redis after #{@reconnect_attempt} attempts." if @reconnect_attempt > 0
+                  @reconnect_attempt = 0
+                  @reconnect_delay = nil
 
-                logger&.info "Reconnected to Redis after #{@reconnect_attempt} attempts." if @reconnect_attempt > 0
-                @reconnect_attempt = 0
-                @reconnect_delay = nil
+                  pubsub_client.call("subscribe", INTERNAL_CHANNEL)
+                  @subscribed_client = pubsub_client
 
-                pubsub_client.call("subscribe", INTERNAL_CHANNEL)
-                @subscribed_client = pubsub_client
+                  if @resubscribe
+                    @resubscribe = false
+                    @when_connected.clear
+                    resubscribe
+                  else
+                    until @when_connected.empty?
+                      @when_connected.shift.call
+                    end
+                  end
 
-                until @when_connected.empty?
-                  @when_connected.shift.call
+                  false
                 end
               end
+            end
+
+            if stopped
+              pubsub_client.close
+              return
             end
 
             # `next_event` returns nil after 60 seconds without an event, so a
@@ -213,21 +229,22 @@ module ActionCable
 
               ensure_listener_running
               @subscribe_callbacks[channel] << on_success
+              subscribed = false
               begin
                 when_connected { @subscribed_client.call("subscribe", channel) }
-              rescue RedisClient::TimeoutError
-                # The connection is still open, so the listener doesn't
-                # reconnect and nothing sends the SUBSCRIBE again. Take the
-                # confirmation back and raise, so the subscriber is forgotten
-                # and the channel's next subscriber adds it again.
-                @subscribe_callbacks[channel].pop
-                @subscribe_callbacks.delete(channel) if @subscribe_callbacks[channel].empty?
-                raise
-              rescue RedisClient::ConnectionError
+                subscribed = true
+              rescue RedisClient::ConnectionError => error
+                raise if error.is_a?(RedisClient::TimeoutError)
+                subscribed = true
                 # A dropped connection makes the listener's next read raise too.
                 # Once it reconnects, it subscribes again to every channel that
                 # has a subscriber. A SUBSCRIBE queued until the listener
                 # connects still raises in the listener, which reconnects.
+              ensure
+                unless subscribed
+                  @subscribe_callbacks[channel].pop
+                  @subscribe_callbacks.delete(channel) if @subscribe_callbacks[channel].empty?
+                end
               end
             end
           end
@@ -257,7 +274,8 @@ module ActionCable
                 @reconnect_attempt = 0
                 @reconnect_delay = nil
                 @subscribed_client = nil
-                when_connected { resubscribe }
+                @when_connected.clear
+                @resubscribe = true
               end
 
               @thread ||= Thread.new do
@@ -269,7 +287,7 @@ module ActionCable
                 rescue RedisClient::ConnectionError => e
                   reset
                   if retry_connecting?(e)
-                    when_connected { resubscribe }
+                    @subscription_lock.synchronize { @resubscribe = true }
                     retry
                   end
                 end
@@ -331,18 +349,13 @@ module ActionCable
             end
 
             def resubscribe
-              # It runs from `@when_connected`, which `listen` empties with
-              # `@sync` and `@subscription_lock` held, once the listener is
-              # connected again, so it sees every subscriber that left or came
-              # while it was away. Only one SUBSCRIBE is sent per channel still
-              # in `@subscribers`: drop the confirmations of the other channels,
-              # so they can't consume the acknowledgement of a later subscribe,
-              # and merge each channel's pending confirmations into one entry,
-              # which that single acknowledgement runs.
-              @subscribe_callbacks.select! { |channel, _| @subscribers.key?(channel) }
-              @subscribe_callbacks.transform_values! { |callbacks| [callbacks.flatten.compact] }
-
               channels = @subscribers.keys
+              @subscribe_callbacks.select! { |channel, _| @subscribers.key?(channel) }
+              channels.each do |channel|
+                pending = @subscribe_callbacks[channel]
+                @subscribe_callbacks[channel] = [pending.flatten.compact]
+              end
+
               @subscribed_client.call("subscribe", *channels) unless channels.empty?
             end
 
