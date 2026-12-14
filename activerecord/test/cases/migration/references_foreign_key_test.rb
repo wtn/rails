@@ -293,6 +293,40 @@ if ActiveRecord::Base.lease_connection.supports_foreign_keys?
           fk_definitions = fks.map { |fk| [fk.from_table, fk.to_table, fk.column] }
           assert_equal([["testings", "testing_parents", "parent2_id"]], fk_definitions)
         end
+
+        test "remove_reference keeps explicit foreign_key algorithm and lock options" do
+          fk_calls = []
+          column_calls = []
+
+          @connection.stub(:remove_foreign_key, ->(table, **opts) { fk_calls << [table, opts] }) do
+            @connection.stub(:remove_column, ->(table, col, **opts) { column_calls << [table, col, opts] }) do
+              @connection.remove_reference(
+                :testings,
+                :parent,
+                foreign_key: { to_table: :testing_parents, algorithm: :copy, lock: :shared },
+                algorithm: :inplace,
+                lock: :none,
+              )
+            end
+          end
+
+          assert_equal [[:testings, { to_table: :testing_parents, column: "parent_id", algorithm: :copy, lock: :shared }]], fk_calls
+          assert_equal [[:testings, "parent_id", { algorithm: :inplace, lock: :none }]], column_calls
+        end
+
+        test "remove_reference does not forward algorithm instant to remove_foreign_key" do
+          fk_calls = []
+          column_calls = []
+
+          @connection.stub(:remove_foreign_key, ->(table, **opts) { fk_calls << [table, opts] }) do
+            @connection.stub(:remove_column, ->(table, col, **opts) { column_calls << [table, col, opts] }) do
+              @connection.remove_reference(:testings, :parent, foreign_key: true, algorithm: :instant, lock: :none)
+            end
+          end
+
+          assert_equal [[:testings, { to_table: "parents", column: "parent_id", lock: :none }]], fk_calls
+          assert_equal [[:testings, "parent_id", { algorithm: :instant, lock: :none }]], column_calls
+        end
       end
     end
   end
