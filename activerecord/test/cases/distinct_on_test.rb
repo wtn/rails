@@ -91,6 +91,23 @@ class DistinctOnTest < ActiveRecord::TestCase
     assert_equal [relation.first.title, relation.first.body], [post.heading, post["a b"]]
   end
 
+  def test_distinct_on_with_unary_expression_and_quoted_space_alias
+    relation = Topic.order(:author_name, :id).distinct_on(:author_name)
+    quoted_alias = Topic.lease_connection.quote_column_name("label")
+    topic = relation.select("NOT approved, title #{quoted_alias}").first
+
+    assert_equal relation.first.title, topic["label"]
+  end
+
+  def test_exists_and_include_with_distinct_on_and_custom_select
+    relation = Post.select(:title).order(:author_id, :id).distinct_on(:author_id)
+
+    assert relation.exists?(posts(:welcome).id)
+    assert_not relation.exists?(posts(:thinking).id)
+    assert relation.include?(posts(:welcome))
+    assert_not relation.include?(posts(:thinking))
+  end
+
   def test_distinct_on_with_table_star_select
     relation = Post.order(:author_id, :id).distinct_on(:author_id)
 
@@ -312,6 +329,8 @@ class DistinctOnTest < ActiveRecord::TestCase
 
     assert_invalid_distinct_on_order { Post.order(:id).distinct_on(:author_id).to_a }
     assert_invalid_distinct_on_order { Post.order(:author_id, :id).distinct_on(:author_id, :type).to_a }
+    assert_invalid_distinct_on_order { Post.order(:author_id, :id).distinct_on("author_id, type").to_a }
+    assert_invalid_distinct_on_order { Post.order(:author_id, :author_id, :id).distinct_on(:author_id, :type).to_a }
     assert_invalid_distinct_on_order { Post.order(Arel.sql("COALESCE(posts.type, 'a')")).distinct_on(Arel.sql("COALESCE(posts.type, 'A')")).to_a }
   end
 
