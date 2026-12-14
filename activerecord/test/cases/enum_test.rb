@@ -1258,6 +1258,25 @@ class EnumTest < ActiveRecord::TestCase
       assert_instance_of ActiveRecord::Enum::EnumType, klass.type_for_attribute(:status)
       assert_not_predicate klass.new(status: "unknown"), :valid?
     end
+
+    test "pending attribute modifications of a model with hash validate option and mutable string enum values can be made shareable" do
+      klass = Class.new(ActiveRecord::Base) do
+        self.table_name = "books"
+        enum :status, [:proposed, :written, :published], validate: { allow_nil: true }
+        enum :language, { english: +"english", spanish: +"spanish" }, validate: { allow_nil: true }
+      end
+
+      ActiveSupport::Ractors.with(unshareable_proc_action: :raise) do
+        klass.send(:make_pending_attribute_modifications_shareable)
+      end
+
+      assert Ractor.shareable?(klass.send(:pending_attribute_modifications))
+      assert_instance_of ActiveRecord::Enum::EnumType, klass.type_for_attribute(:status)
+      assert_instance_of ActiveRecord::Enum::EnumType, klass.type_for_attribute(:language)
+      assert_predicate klass.new(status: nil, language: nil), :valid?
+      assert_not_predicate klass.new(status: "unknown"), :valid?
+      assert_not_predicate klass.new(language: "unknown"), :valid?
+    end
   end
 
   if RUBY_VERSION >= "4.0" && !in_memory_db?

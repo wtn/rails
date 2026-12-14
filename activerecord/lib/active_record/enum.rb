@@ -277,7 +277,8 @@ module ActiveRecord
 
         # The decorator is made Ractor-shareable by ractorize!, which refuses a
         # block whose outer variables may be reassigned: don't reassign `name`,
-        # `enum_values` or `validate` in this method.
+        # `enum_values` or `raise_on_invalid_values` in this method.
+        raise_on_invalid_values = !validate
         decorate_attributes([name]) do |_name, subtype|
           if subtype == ActiveModel::Type.default_value
             raise "Undeclared attribute type for enum '#{name}' in #{self.name}. Enums must be" \
@@ -286,7 +287,7 @@ module ActiveRecord
           end
 
           subtype = subtype.subtype if EnumType === subtype
-          enum_type = EnumType.new(name, enum_values, subtype, raise_on_invalid_values: !validate)
+          enum_type = EnumType.new(name, enum_values, subtype, raise_on_invalid_values: raise_on_invalid_values)
           enum_values.frozen? && subtype.frozen? ? enum_type.freeze : enum_type
         end
 
@@ -327,7 +328,7 @@ module ActiveRecord
           validates_inclusion_of name, in: enum_values.keys, **validation_options
         end
 
-        enum_values.freeze
+        ActiveSupport::Ractors.make_shareable(enum_values.freeze)
       end
 
       def inherited(base)
