@@ -50,8 +50,13 @@ module ActionDispatch
         fallback_to_html_format_if_invalid_mime_type(request)
         request.path_info = "/#{status}"
         request.request_method = "GET"
-        response = @exceptions_app.call(request.env)
-        response[1][Constants::X_CASCADE] == "pass" ? pass_response(status) : response
+        _, headers, body = response = @exceptions_app.call(request.env)
+        if headers[Constants::X_CASCADE] == "pass"
+          body.close if body.respond_to?(:close)
+          pass_response(status)
+        else
+          response
+        end
       rescue Exception => failsafe_error
         $stderr.puts "Error during failsafe response: #{failsafe_error}\n  #{failsafe_error.backtrace * "\n  "}"
 
