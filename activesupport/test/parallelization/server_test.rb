@@ -3,9 +3,10 @@
 require_relative "../abstract_unit"
 
 class FakeParallelizationReporter
-  attr_reader :results
+  attr_reader :events, :results
 
   def initialize
+    @events = []
     @results = []
   end
 
@@ -13,10 +14,12 @@ class FakeParallelizationReporter
     yield
   end
 
-  def prerecord(_klass, _name)
+  def prerecord(klass, name)
+    @events << [:prerecord, klass.name, name]
   end
 
   def record(result)
+    @events << [:record, result.klass, result.name]
     @results << result
   end
 end
@@ -119,6 +122,36 @@ class ServerTest < ActiveSupport::TestCase
     error = assert_raises(RuntimeError) { server.record_worker_errors }
     assert_includes error.message, "parallelize_teardown failed"
     assert_includes error.message, "worker 1"
+  end
+
+  test "shutdown prerecords in-flight tests before recording them" do
+    distributor = ActiveSupport::Testing::Parallelization::SharedQueueDistributor.new
+    server = ActiveSupport::Testing::Parallelization::Server.new(distributor: distributor)
+    reporter = FakeParallelizationReporter.new
+
+    test_class = Class.new(ActiveSupport::TestCase) do
+      def self.name
+        "InFlightTest"
+      end
+
+      def test_unfinished
+      end
+    end
+
+    distributor.add_test([test_class, "test_unfinished", reporter])
+    server.pop(0)
+
+    server.shutdown
+
+    assert_equal [
+      [:prerecord, "InFlightTest", "test_unfinished"],
+      [:record, "InFlightTest", "test_unfinished"]
+    ], reporter.events
+    assert_equal 1, reporter.results.size
+    assert_equal 0, reporter.results.first.time
+    assert_includes reporter.results.first.failures.first.message, "result not reported"
+  ensure
+    Minitest::Runnable.runnables.delete(test_class) if test_class
   end
 
   test "report_worker_error raises DRbConnError for an error the server cannot unmarshal" do

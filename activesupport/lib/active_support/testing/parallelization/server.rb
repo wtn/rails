@@ -161,6 +161,7 @@ module ActiveSupport
             error.set_backtrace([""])
             result.failures << Minitest::UnexpectedError.new(error)
             reporter.synchronize do
+              reporter.prerecord(PrerecordResultClass.new(result.klass), result.name)
               reporter.record(result)
             end
           end
