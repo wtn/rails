@@ -846,8 +846,6 @@ module ActiveRecord
         # to provide this in a migration's `change` method so it can be reverted.
         # In that case, `column_name` will be used by #add_unique_constraint.
         def remove_unique_constraint(table_name, column_name = nil, **options)
-          options[:name] ||= unique_constraint_name(table_name, column: column_name, **options)
-
           at = build_alter_table_definition(table_name)
           at.remove_unique_constraint(column_name, **options)
 
@@ -1589,7 +1587,7 @@ module ActiveRecord
           end
 
           def unique_constraint_name(table_name, **options)
-            options.fetch(:name) do
+            options[:name] || begin
               column_or_index = Array(options[:column] || options[:using_index]).map(&:to_s)
               identifier = "#{table_name}_#{column_or_index * '_and_'}_unique"
               hashed_identifier = Digest::SHA256.hexdigest(identifier).first(10)
@@ -1599,8 +1597,8 @@ module ActiveRecord
           end
 
           def unique_constraint_for(table_name, **options)
-            name = unique_constraint_name(table_name, **options) unless options.key?(:column)
-            unique_constraints(table_name).detect { |unique_constraint| unique_constraint.defined_for?(name: name, **options) }
+            options[:name] ||= unique_constraint_name(table_name, **options) unless options[:column]
+            unique_constraints(table_name).detect { |unique_constraint| unique_constraint.defined_for?(**options) }
           end
 
           def unique_constraint_for!(table_name, column: nil, **options)
