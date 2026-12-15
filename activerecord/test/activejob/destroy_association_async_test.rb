@@ -67,6 +67,37 @@ class DestroyAssociationAsyncTest < ActiveRecord::TestCase
       dependent: :destroy_async
   end
 
+  class DistinctOrderedEssaysBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :essays, -> { distinct.order(:name) }, dependent: :destroy_async, class_name: "EssayDestroyAsync", foreign_key: "book_id"
+  end
+
+  class DistinctOrderedTagsBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :taggings, as: :taggable, class_name: "Tagging"
+    has_many :tags, -> { distinct.order(:name) }, through: :taggings, dependent: :destroy_async
+  end
+
+  class SelectAliasOrderedEssaysBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :essays, -> { select("essays.*, LENGTH(name) AS name_len").order("name_len") }, dependent: :destroy_async, class_name: "EssayDestroyAsync", foreign_key: "book_id"
+  end
+
+  class DistinctFallbackOrderedEssaysBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :essays, -> { distinct }, fallback_order: :name, dependent: :destroy_async, class_name: "EssayDestroyAsync", foreign_key: "book_id"
+  end
+
+  class OffsetOrderedEssaysBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :essays, -> { order(name: :desc).offset(1) }, dependent: :destroy_async, class_name: "EssayDestroyAsync", foreign_key: "book_id"
+  end
+
+  class DistinctOnOrderedEssaysBook < ActiveRecord::Base
+    self.table_name = "books"
+    has_many :essays, -> { order(:name, id: :desc).distinct_on(:name) }, dependent: :destroy_async, class_name: "EssayDestroyAsync", foreign_key: "book_id"
+  end
+
   test "destroying a record destroys the has_many :through records using a job" do
     tag = Tag.create!(name: "Der be treasure")
     tag2 = Tag.create!(name: "Der be rum")
@@ -401,6 +432,120 @@ class DestroyAssociationAsyncTest < ActiveRecord::TestCase
       perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
 
       assert_equal essays.first(2).map(&:id), EssayDestroyAsync.where(id: essays.map(&:id)).order(:id).ids
+    end
+  end
+
+  test "destroy_async respects the order and offset when batching has_many records" do
+    [[1, 4], [2, 2], [nil, 1]].each do |batch_size, expected_jobs|
+      book = OffsetOrderedEssaysBook.create!
+      essays = %w[A B C D E].map { |name| book.essays.create!(name: name) }
+
+      OffsetOrderedEssaysBook.with(destroy_association_async_batch_size: batch_size) do
+        assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+      end
+      perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+
+      assert_equal [essays.last.id], EssayDestroyAsync.where(id: essays.map(&:id)).order(:id).ids
+    end
+  end
+
+  test "destroy_async respects the order and distinct_on when batching has_many records" do
+    connection = EssayDestroyAsync.lease_connection
+    skip "DISTINCT ON needs window functions on this database" if connection.respond_to?(:supports_window_functions?) && !connection.supports_window_functions?
+
+    [[1, 3], [2, 2], [nil, 1]].each do |batch_size, expected_jobs|
+      book = DistinctOnOrderedEssaysBook.create!
+      a1 = book.essays.create!(name: "A")
+      a2 = book.essays.create!(name: "A")
+      b1 = book.essays.create!(name: "B")
+      b2 = book.essays.create!(name: "B")
+      c1 = book.essays.create!(name: "C")
+      all_ids = [a1, a2, b1, b2, c1].map(&:id)
+
+      DistinctOnOrderedEssaysBook.with(destroy_association_async_batch_size: batch_size) do
+        assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+      end
+      perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+
+      assert_equal [a1.id, b1.id], EssayDestroyAsync.where(id: all_ids).order(:id).ids
+    end
+  end
+
+  test "has_many with distinct and ordered scope strips order" do
+    [[nil, 1], [2, 2]].each do |batch_size, expected_jobs|
+      book = DistinctOrderedEssaysBook.create!
+      essays = %w[C A B].map { |name| book.essays.create!(name: name) }
+      other_book = DistinctOrderedEssaysBook.create!
+      other = other_book.essays.create!(name: "Other")
+
+      sqls = capture_sql do
+        DistinctOrderedEssaysBook.with(destroy_association_async_batch_size: batch_size) do
+          assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+        end
+      end
+
+      if batch_size.nil?
+        select_sqls = sqls.select { |sql| sql.start_with?("SELECT") }
+        assert_equal 1, select_sqls.size
+        assert_no_match(/ORDER BY/i, select_sqls.first)
+      end
+
+      assert_difference -> { EssayDestroyAsync.count }, -essays.size do
+        perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+      end
+      assert EssayDestroyAsync.exists?(other.id)
+    end
+  end
+
+  test "has_many :through with distinct and ordered scope strips order" do
+    [[nil, 1], [2, 2]].each do |batch_size, expected_jobs|
+      book = DistinctOrderedTagsBook.create!
+      tags = %w[C A B].map { |name| Tag.create!(name: name) }
+      book.tags << tags
+      book.tags << tags.first
+
+      DistinctOrderedTagsBook.with(destroy_association_async_batch_size: batch_size) do
+        assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+      end
+
+      assert_difference -> { Tag.count }, -tags.size do
+        perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+      end
+    end
+  end
+
+  test "has_many with a selected alias and ordered scope" do
+    [[nil, 1], [2, 2]].each do |batch_size, expected_jobs|
+      book = SelectAliasOrderedEssaysBook.create!
+      essays = %w[a bb ccc].map { |name| book.essays.create!(name: name) }
+      other_book = SelectAliasOrderedEssaysBook.create!
+      other = other_book.essays.create!(name: "Other")
+
+      SelectAliasOrderedEssaysBook.with(destroy_association_async_batch_size: batch_size) do
+        assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+      end
+
+      assert_difference -> { EssayDestroyAsync.count }, -essays.size do
+        perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+      end
+      assert EssayDestroyAsync.exists?(other.id)
+    end
+  end
+
+  test "has_many with distinct and fallback_order strips fallback_order" do
+    [[nil, 1], [2, 2]].each do |batch_size, expected_jobs|
+      book = DistinctFallbackOrderedEssaysBook.create!
+      essays = %w[C A B].map { |name| book.essays.create!(name: name) }
+
+      ActiveRecord.with(error_on_ignored_order: true) do
+        DistinctFallbackOrderedEssaysBook.with(destroy_association_async_batch_size: batch_size) do
+          assert_enqueued_jobs(expected_jobs, only: ActiveRecord::DestroyAssociationAsyncJob) { book.destroy! }
+        end
+      end
+
+      assert_difference -> { EssayDestroyAsync.count }, -essays.size do
+        perform_enqueued_jobs only: ActiveRecord::DestroyAssociationAsyncJob
+      end
     end
   end
 

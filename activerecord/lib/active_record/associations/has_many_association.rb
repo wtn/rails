@@ -55,13 +55,19 @@ module ActiveRecord
         def each_destroy_async_batch(relation, primary_key, &block)
           batch_size = owner.class.destroy_association_async_batch_size
 
-          if relation.limit_value || !batch_size
+          if relation.has_limit_or_offset? || relation.distinct_on_values.any?
             ids = relation.pluck(*primary_key)
             ids.each_slice(batch_size || ids.size, &block) unless ids.empty?
           else
             relation = relation.except(:order, :fallback_order)
-            relation.in_batches(of: batch_size || relation.count, cursor: primary_key) do |batch|
-              yield batch.pluck(*primary_key)
+
+            if batch_size
+              relation.in_batches(of: batch_size, cursor: primary_key) do |batch|
+                yield batch.pluck(*primary_key)
+              end
+            else
+              ids = relation.pluck(*primary_key)
+              yield ids unless ids.empty?
             end
           end
         end
