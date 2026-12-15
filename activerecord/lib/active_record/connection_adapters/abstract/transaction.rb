@@ -536,7 +536,7 @@ module ActiveRecord
       def rollback
         if materialized? || @begin_sent
           connection.rollback_db_transaction unless @state.invalidated?
-          connection.reset_isolation_level if isolation_level && materialized?
+          connection.reset_isolation_level if isolation_level
         end
         @state.full_rollback!
         @instrumenter.finish(:rollback) if materialized?
@@ -545,7 +545,7 @@ module ActiveRecord
       def commit
         if materialized? || @begin_sent
           connection.commit_db_transaction
-          connection.reset_isolation_level if isolation_level && materialized?
+          connection.reset_isolation_level if isolation_level
         end
         @state.full_commit!
         @instrumenter.finish(:commit) if materialized?
@@ -693,9 +693,12 @@ module ActiveRecord
       def rollback_transaction(transaction = nil)
         @connection.lock.synchronize do
           transaction ||= @stack.last
+          materializing = @materializing_transactions
+          @materializing_transactions = true
           begin
             transaction.rollback
           ensure
+            @materializing_transactions = materializing
             @stack.pop if @stack.last == transaction
           end
           transaction.rollback_records

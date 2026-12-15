@@ -1103,6 +1103,47 @@ class TransactionTest < ActiveRecord::TestCase
     end
   end
 
+  def test_rollback_after_interrupted_begin_does_not_rematerialize_transaction
+    interrupted = Class.new(Exception)
+    connection = Topic.lease_connection
+    begin_count = 0
+    rollback_count = 0
+    raised = false
+    original_exec_rollback = connection.method(:exec_rollback_db_transaction)
+
+    trace = TracePoint.new(:call, :return) do |tp|
+      next unless tp.method_id == :begin_db_transaction && tp.self == connection
+
+      if tp.event == :call
+        begin_count += 1
+      elsif !raised
+        raised = true
+        raise interrupted
+      end
+    end
+
+    # Simulate an adapter whose exec_rollback_db_transaction calls
+    # materialize_transactions (e.g. via query_command with default options).
+    connection.stub(:exec_rollback_db_transaction, -> {
+      rollback_count += 1
+      connection.materialize_transactions
+      original_exec_rollback.call
+    }) do
+      assert_raises(interrupted) do
+        trace.enable(target_thread: Thread.current)
+        connection.transaction do
+          connection.select_value("SELECT 1")
+        end
+      ensure
+        trace.disable
+      end
+    end
+
+    assert_equal 1, begin_count
+    assert_equal 1, rollback_count
+    assert_not_predicate connection, :transaction_open?
+  end
+
   def test_rollback_when_saving_a_frozen_record
     topic = Topic.new(title: "test")
     topic.freeze

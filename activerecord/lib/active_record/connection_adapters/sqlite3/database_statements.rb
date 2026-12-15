@@ -66,6 +66,8 @@ module ActiveRecord
         end
 
         def reset_isolation_level # :nodoc:
+          return if @previous_read_uncommitted.nil?
+
           query_command("PRAGMA read_uncommitted=#{@previous_read_uncommitted}", "TRANSACTION", allow_retry: true, materialize_transactions: false)
           @previous_read_uncommitted = nil
         end
