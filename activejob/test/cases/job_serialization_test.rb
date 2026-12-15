@@ -132,6 +132,15 @@ class JobSerializationTest < ActiveSupport::TestCase
     end
   end
 
+  test "deserialize raises a specific exception on nil `job_class`" do
+    payload = HelloJob.new.serialize
+    payload["job_class"] = nil
+
+    assert_raises(ActiveJob::UnknownJobClassError) do
+      HelloJob.deserialize(payload)
+    end
+  end
+
   test "deserialize sets locale" do
     job = HelloJob.new
     job.deserialize "locale" => "es"
