@@ -892,6 +892,9 @@ module ActiveRecord
               when 5..8; "bigint"
               else raise ArgumentError, "No integer type has byte size #{limit}. Use a numeric with scale 0 instead."
               end
+            when "bigint"
+              # PostgreSQL doesn't support limits on bigint columns.
+              super(type)
             when "enum"
               raise ArgumentError, "enum_type is required for enums" if enum_type.nil?
 

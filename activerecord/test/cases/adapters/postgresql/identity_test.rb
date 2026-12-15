@@ -98,6 +98,57 @@ class PostgresqlIdentityTest < ActiveRecord::PostgreSQLTestCase
     assert_bigint_identity_primary_key
   end
 
+  def test_bigint_primary_key_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: :bigint, limit: 8
+
+    assert_bigint_identity_primary_key
+  end
+
+  def test_bigint_primary_key_hash_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: { type: :bigint, limit: 8 }
+
+    assert_bigint_identity_primary_key
+  end
+
+  def test_bigint_primary_key_in_table_definition_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: false do |t|
+      t.bigint :id, primary_key: true, limit: 8
+    end
+
+    assert_bigint_identity_primary_key
+  end
+
+  def test_bigint_reference_primary_key_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: false do |t|
+      t.references :user, primary_key: true, limit: 8
+    end
+
+    column = IdentityItem.columns_hash["user_id"]
+    assert_equal "bigint", column.sql_type
+    assert_predicate column, :identity?
+    assert_not_predicate column, :serial?
+    assert_equal "user_id", @connection.primary_key("postgresql_identity_items")
+  end
+
+  def test_add_bigint_primary_key_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: false do |t|
+      t.string :name
+    end
+    @connection.add_column "postgresql_identity_items", :id, :bigint, primary_key: true, limit: 8
+
+    assert_bigint_identity_primary_key
+  end
+
+  def test_bigint_primary_key_with_identity_false_ignores_limit
+    @connection.create_table "postgresql_identity_items", id: :bigint, limit: 8, identity: false
+
+    column = IdentityItem.columns_hash["id"]
+    assert_equal "bigint", column.sql_type
+    assert_not_predicate column, :identity?
+    assert_not_predicate column, :serial?
+    assert_equal "id", @connection.primary_key("postgresql_identity_items")
+  end
+
   def test_identity_primary_key_without_type_in_table_definition
     @connection.create_table "postgresql_identity_items", id: false do |t|
       t.primary_key :id, identity: true
