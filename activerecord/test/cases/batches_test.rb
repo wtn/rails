@@ -1386,6 +1386,88 @@ class EachTest < ActiveRecord::TestCase
     assert_equal 2, Cpk::Book.find_in_batches(batch_size: 2, start: [1, 2]).size
   end
 
+  test ".find_each and .in_batches over several columns unwrap model instances in start and finish" do
+    author1 = Cpk::Author.create!(name: "Author 1")
+    author2 = Cpk::Author.create!(name: "Author 2")
+    author3 = Cpk::Author.create!(name: "Author 3")
+    insert_cpk_books([author1.id, 1], [author1.id, 2], [author2.id, 1], [author2.id, 2], [author3.id, 1])
+
+    assert_equal [[author2.id, 1], [author2.id, 2], [author3.id, 1]],
+      Cpk::Book.find_each(batch_size: 1, start: [author2, 1]).map(&:id)
+    assert_equal [[author1.id, 2], [author2.id, 1]],
+      Cpk::Book.find_each(batch_size: 1, start: [author1, 2], finish: [author2, 1]).map(&:id)
+    assert_equal 3, Cpk::Book.find_each(start: [author2, 1]).size
+    assert_equal 2, Cpk::Book.find_in_batches(batch_size: 2, start: [author2, 1]).size
+    assert_equal [[author2.id, 1], [author2.id, 2], [author3.id, 1]],
+      Cpk::Book.in_batches(of: 1, start: [author2, 1]).flat_map(&:ids)
+
+    if Cpk::Book.with_connection(&:supports_row_value_comparison?)
+      Cpk::Book.with_connection do |connection|
+        connection.stub(:row_value_comparison_needs_leading_bound?, true) do
+          assert_queries_match(row_value_query(">=", leading_bound: true)) do
+            assert_equal [[author2.id, 1], [author2.id, 2]],
+              Cpk::Book.find_each(batch_size: 1, start: [author2, 1], finish: [author2, 2]).map(&:id)
+          end
+        end
+      end
+    end
+  end
+
+  test ".find_each over several columns preserves Arel nodes in start and finish" do
+    insert_cpk_books([1, 1], [1, 2], [2, 1], [2, 2])
+
+    assert_equal [[1, 2], [2, 1], [2, 2]],
+      Cpk::Book.find_each(batch_size: 1, start: [1, Arel.sql("1 + 1")]).map(&:id)
+    assert_equal [[2, 1]],
+      Cpk::Book.find_each(batch_size: 1, start: [Arel.sql("1 + 1"), 1], finish: [2, Arel.sql("1 + 0")]).map(&:id)
+    assert_equal 3, Cpk::Book.find_each(start: [1, Arel.sql("1 + 1")]).size
+
+    if Cpk::Book.with_connection(&:supports_row_value_comparison?)
+      Cpk::Book.with_connection do |connection|
+        connection.stub(:row_value_comparison_needs_leading_bound?, true) do
+          assert_equal [[2, 1], [2, 2]],
+            Cpk::Book.find_each(batch_size: 1, start: [Arel.sql("1 + 1"), 1]).map(&:id)
+        end
+      end
+    end
+  end
+
+  test ".find_each and .in_batches over several columns handle out-of-range bounds" do
+    insert_cpk_books([1, 1], [1, 2], [2, 1])
+
+    assert_equal [[1, 1], [1, 2], [2, 1]], Cpk::Book.find_each(finish: [2, 2**64]).map(&:id)
+    assert_equal [[2, 1]], Cpk::Book.find_each(start: [1, 2**64]).map(&:id)
+    assert_equal [[1, 1], [1, 2], [2, 1]], Cpk::Book.find_each(start: [1, -2**64]).map(&:id)
+    assert_equal [[1, 1], [1, 2], [2, 1]], Cpk::Book.find_each(finish: [2**64, 1]).map(&:id)
+    assert_equal [], Cpk::Book.find_each(start: [2**64, 1]).map(&:id)
+    assert_equal [], Cpk::Book.find_each(finish: [-2**64, 1]).map(&:id)
+
+    assert_equal [[2, 1], [1, 2], [1, 1]], Cpk::Book.find_each(order: [:desc, :desc], start: [2, 2**64]).map(&:id)
+    assert_equal [[2, 1]], Cpk::Book.find_each(order: [:desc, :desc], finish: [2, -2**64]).map(&:id)
+
+    assert_equal 3, Cpk::Book.find_each(finish: [2, 2**64]).size
+    assert_equal 1, Cpk::Book.find_each(start: [1, 2**64]).size
+    assert_equal 2, Cpk::Book.find_in_batches(batch_size: 2, finish: [2, 2**64]).size
+
+    assert_equal [[[1, 1], [1, 2]], [[2, 1]]],
+      Cpk::Book.in_batches(of: 2, finish: [2, 2**64]).map { |batch| batch.order(:author_id, :id).ids }
+    assert_equal [[[2, 1]]],
+      Cpk::Book.in_batches(of: 2, start: [1, 2**64]).map { |batch| batch.order(:author_id, :id).ids }
+    assert_equal [[2, 1]], Cpk::Book.find_each(start: [Arel.sql("1 + 0"), 2**64]).map(&:id)
+
+    if Cpk::Book.with_connection(&:supports_row_value_comparison?)
+      Cpk::Book.with_connection do |connection|
+        connection.stub(:row_value_comparison_needs_leading_bound?, true) do
+          assert_equal [[1, 1], [1, 2], [2, 1]], Cpk::Book.find_each(finish: [2, 2**64]).map(&:id)
+          assert_equal [[2, 1]], Cpk::Book.find_each(start: [1, 2**64]).map(&:id)
+        end
+      end
+    end
+
+    assert_equal 3, Cpk::Book.in_batches(of: 2, finish: [2, 2**64]).delete_all
+    assert_equal 0, Cpk::Book.count
+  end
+
   private
     def insert_cpk_books(*keys)
       Cpk::Book.delete_all # Fixtures loaded by other tests may remain.
