@@ -69,6 +69,12 @@ class PostgresqlDataTypeTest < ActiveRecord::PostgreSQLTestCase
       @connection.type_to_sql(:text, limit: 4294967295)
     end
   end
+
+  def test_bigint_columns_ignore_limit
+    assert_equal "bigint", @connection.type_to_sql(:bigint, limit: 8)
+    assert_equal "bigint", @connection.type_to_sql(:bigint, limit: 4)
+    assert_equal "bigint[]", @connection.type_to_sql(:bigint, limit: 8, array: true)
+  end
 end
 
 class PostgresqlInternalDataTypeTest < ActiveRecord::PostgreSQLTestCase
