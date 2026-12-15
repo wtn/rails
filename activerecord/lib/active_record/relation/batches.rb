@@ -363,7 +363,10 @@ module ActiveRecord
 
         leading_bound = model.with_connection(&:row_value_comparison_needs_leading_bound?)
         attributes = cursor.map { |column_name| predicate_builder.predicate_attribute(table[column_name]) }
-        ->(values, operators) { row_value_condition(attributes, values, operators.last, leading_bound) }
+        ->(values, operators) do
+          row_value_condition(attributes, values, operators.last, leading_bound) ||
+            column_batch_condition(cursor, values, operators)
+        end
       end
 
       def column_batch_condition(cursor, values, operators)
@@ -383,14 +386,16 @@ module ActiveRecord
 
       def row_value_condition(attributes, values, operator, leading_bound)
         binds = attributes.zip(Array(values)).map do |attribute, value|
-          predicate_builder.build_bind_attribute(attribute, value)
+          value = value.id if value.respond_to?(:id)
+          predicate_builder.predicate_value(attribute, value)
         end
+        return if binds.any? { |bind| bind.respond_to?(:unboundable?) && bind.unboundable? }
+
         condition = Arel::Nodes::Grouping.new(attributes).public_send(operator, Arel::Nodes::Grouping.new(binds))
 
         if leading_bound
           leading_operator = operator.in?([:gt, :gteq]) ? :gteq : :lteq
-          leading_bind = predicate_builder.build_bind_attribute(attributes.first, Array(values).first)
-          condition = attributes.first.public_send(leading_operator, leading_bind).and(condition)
+          condition = attributes.first.public_send(leading_operator, binds.first).and(condition)
         end
 
         condition
