@@ -71,6 +71,7 @@ module ActiveRecord
         @commands = []
         @delegate = delegate
         @reverting = false
+        @replaying_migration = nil
       end
 
       # While executing the given block, the recorded will be in reverting mode.
@@ -108,16 +109,25 @@ module ActiveRecord
           recorder.reverting = @reverting
           yield recorder.delegate.update_table_definition(table_name, recorder)
           commands = recorder.commands
-          @commands << [:change_table, [table_name], {}, -> t { bulk_change_table(t.name, commands.reverse) }]
+          @commands << [:change_table, [table_name], {}, -> t {
+            if @replaying_migration.respond_to?(:compatibility_behavior)
+              @replaying_migration.compatibility_behavior.bulk_change_table(t.name, commands.reverse)
+            else
+              bulk_change_table(t.name, commands.reverse)
+            end
+          }]
         else
           yield delegate.update_table_definition(table_name, self)
         end
       end
 
       def replay(migration)
+        previous_migration, @replaying_migration = @replaying_migration, migration
         commands.each do |cmd, args, kwargs, block|
           migration.send(cmd, *args, **kwargs, &block)
         end
+      ensure
+        @replaying_migration = previous_migration
       end
 
       private

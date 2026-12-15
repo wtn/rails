@@ -20,6 +20,10 @@ module ActiveRecord
         @migration = migration
       end
 
+      def bulk_change_table(table_name, operations)
+        connection.bulk_change_table(table_name, operations)
+      end
+
       private
         attr_reader :migration
 
