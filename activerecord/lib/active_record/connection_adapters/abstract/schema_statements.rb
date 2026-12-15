@@ -1210,10 +1210,11 @@ module ActiveRecord
 
         if foreign_key
           reference_name = Base.pluralize_table_names ? ref_name.to_s.pluralize : ref_name
+          forwarded_options = column_options[:algorithm] == :instant ? column_options.except(:algorithm) : column_options
           if foreign_key.is_a?(Hash)
-            foreign_key_options = foreign_key.merge(column_options)
+            foreign_key_options = forwarded_options.merge(foreign_key)
           else
-            foreign_key_options = { to_table: reference_name, **column_options }
+            foreign_key_options = { to_table: reference_name, **forwarded_options }
           end
           foreign_key_options[:column] ||= "#{ref_name}_id"
           remove_foreign_key(table_name, **foreign_key_options)
