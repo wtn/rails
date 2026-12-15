@@ -668,6 +668,16 @@ class EachTest < ActiveRecord::TestCase
     assert_equal @total - 3, Post.where(author_id: 0).count
   end
 
+  def test_in_batches_when_loaded_with_limit_zero
+    posts = Post.limit(0).load
+
+    assert_no_queries do
+      assert_nil posts.in_batches(of: 2) { flunk "should not yield" }
+      assert_empty posts.find_each(batch_size: 2).to_a
+      assert_empty posts.find_in_batches(batch_size: 2).to_a
+    end
+  end
+
   def test_in_batches_when_loaded_scopes_cpk_batches
     orders = Cpk::Order.order(:shop_id, :id).load
     start_id = orders[1].id
@@ -1072,8 +1082,14 @@ class EachTest < ActiveRecord::TestCase
       batch_size = 1
       total      = 0
 
-      Post.limit(limit).in_batches(of: batch_size, load: load) do |batch|
-        total += batch.count
+      assert_no_queries do
+        Post.limit(limit).in_batches(of: batch_size, load: load) do |batch|
+          total += batch.count
+        end
+
+        Post.limit(limit).in_batches(of: batch_size, load: load, use_ranges: true) do |batch|
+          total += batch.count
+        end
       end
 
       assert_equal limit, total

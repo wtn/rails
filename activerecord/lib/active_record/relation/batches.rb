@@ -272,6 +272,8 @@ module ActiveRecord
         return BatchEnumerator.new(of: of, start: start, finish: finish, relation: self, cursor: cursor, order: order, use_ranges: use_ranges)
       end
 
+      return if limit_value == 0
+
       cursor = Array(cursor).map(&:to_s)
       batch_limit = of
 

@@ -272,6 +272,25 @@ class DistinctOnTest < ActiveRecord::TestCase
     assert_equal ids, relation.in_batches(of: 2, load: true).flat_map { |batch| batch.map(&:id) }
   end
 
+  def test_in_batches_with_distinct_on_and_limit_zero
+    relation = Post.order(:author_id, :id).distinct_on(:author_id).limit(0)
+
+    assert_no_queries do
+      assert_nil relation.in_batches(of: 2) { flunk "should not yield" }
+      assert_nil relation.find_each(batch_size: 2) { flunk "should not yield" }
+      assert_nil relation.find_in_batches(batch_size: 2) { flunk "should not yield" }
+      assert_empty relation.in_batches(of: 2).to_a
+      assert_empty relation.find_each(batch_size: 2).to_a
+      assert_empty relation.find_in_batches(batch_size: 2).to_a
+      assert_equal 0, relation.in_batches(of: 2).destroy_all
+    end
+
+    loaded = relation.load
+    assert_no_queries do
+      assert_empty loaded.in_batches(of: 2).to_a
+    end
+  end
+
   def test_in_batches_with_distinct_on_destroy_destroys_only_the_kept_rows
     relation = Post.order(:author_id, :id).distinct_on(:author_id)
     ids = relation.ids.sort
