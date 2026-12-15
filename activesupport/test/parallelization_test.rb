@@ -184,7 +184,10 @@ class ParallelizationTest < ActiveSupport::TestCase
       Timeout.timeout(5, Minitest::Assertion, "Expected shutdown to not hang") { parallelization.shutdown }
     end
 
-    assert_equal 2, io.string.scan("0.00 s = E").size
+    assert_equal [
+      "ParallelizationDeadWorkerTest#test_dies = 0.00 s = E",
+      "Parallelization worker 0#parallelize_teardown = 0.00 s = E"
+    ], io.string.lines(chomp: true)
   end
 
   test "shutdown runs the tests of living workers when another worker dies" do
