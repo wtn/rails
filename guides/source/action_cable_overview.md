@@ -1001,10 +1001,11 @@ production:
   message_retention: 1.day
 ```
 
-Rails also provides adapters for Redis and PostgreSQL, as well as an `async`
-adapter for development and testing. The default service is
+Rails also provides adapters for Redis and PostgreSQL, as well as `async` and
+`test` adapters for development and testing. The default adapter is
 [Solid Cable](https://github.com/rails/solid_cable/) for the production
-environment, and `async` for the development and test environments.
+environment, `async` for the development environment, and `test` for the test
+environment.
 
 ### Solid Cable
 
@@ -1189,7 +1190,10 @@ running [standalone Action Cable servers](#standalone-action-cable-server).
 ```ruby
 # config/environments/production.rb
 
-config.action_cable.allowed_request_origins = ["https://my-app.com", %r{https://*.my-app.com}]
+config.action_cable.allowed_request_origins = [
+  "https://my-app.com",
+  %r{\Ahttps://(?:[a-z0-9-]+\.)+my-app\.com\z}i
+]
 ```
 
 Allow requests from any origin by disabling request forgery protection:
@@ -1327,7 +1331,7 @@ The below Rack configuration demonstrates how to start an Action Cable server:
 ```ruby
 # cable.ru
 
-require_relative "../config/environment"
+require_relative "config/environment"
 Rails.application.eager_load!
 
 run ActionCable.server
