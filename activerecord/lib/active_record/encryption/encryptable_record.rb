@@ -16,7 +16,7 @@ module ActiveRecord
       DecoratorUnderEncryption = Struct.new(:decorator) do # :nodoc:
         def call(name, cast_type)
           if EncryptedAttributeType === cast_type
-            type = decorator.call(name, cast_type.cast_type)
+            type = call(name, cast_type.cast_type)
             cast_type.with_cast_type(type) if type
           else
             decorator.call(name, cast_type)

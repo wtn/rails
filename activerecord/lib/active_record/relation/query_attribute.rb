@@ -37,7 +37,7 @@ module ActiveRecord
       def nil?
         unless value_before_type_cast.is_a?(StatementCache::Substitute)
           value_before_type_cast.nil? ||
-            (type.respond_to?(:subtype) || type.respond_to?(:normalizer)) && serializable? && value_for_database.nil?
+            nil_casting_type?(type) && serializable? && value_for_database.nil?
         end
       end
 
@@ -64,6 +64,14 @@ module ActiveRecord
       private
         def infinity?(value)
           value.respond_to?(:infinite?) && value.infinite?
+        end
+
+        def nil_casting_type?(type)
+          loop do
+            return true if type.respond_to?(:subtype) || type.respond_to?(:normalizer)
+            return false unless type.respond_to?(:cast_type)
+            type = type.cast_type
+          end
         end
     end
   end
