@@ -247,5 +247,42 @@ module ActiveRecord
       @connection&.disconnect!
       Sample.release_connection
     end
+
+    test "rolls back an isolated transaction interrupted after its BEGIN" do
+      interrupted = Class.new(Exception)
+      connection = nil
+      begin_count = 0
+      thread = Thread.new do
+        Sample.connection_pool.with_connection do |conn|
+          connection = conn
+          connection.select_value("SELECT 1")
+          raised = false
+          trace = TracePoint.new(:call, :return) do |tp|
+            next unless tp.method_id == :begin_isolated_db_transaction && tp.self == connection
+
+            if tp.event == :call
+              begin_count += 1
+            elsif !raised
+              raised = true
+              raise interrupted
+            end
+          end
+          trace.enable(target_thread: Thread.current)
+          connection.transaction(isolation: :serializable) { Sample.create!(value: 1) }
+        ensure
+          trace&.disable
+        end
+      rescue interrupted
+        :interrupted
+      end
+      assert_equal :interrupted, thread.value
+      assert_equal 1, begin_count
+      assert_includes Sample.connection_pool.connections, connection, "the connection was thrown away instead of rolled back"
+
+      connection.execute("INSERT INTO samples (value) VALUES (2)")
+      assert_equal [2], Sample.pluck(:value)
+    ensure
+      connection&.disconnect!
+    end
   end
 end

@@ -25,6 +25,7 @@ module ActiveRecord
     end
 
     setup do
+      @original_db_warnings_action = :ignore
       @abort, Thread.abort_on_exception = Thread.abort_on_exception, false
       Thread.report_on_exception, @original_report_on_exception = false, Thread.report_on_exception
 
@@ -240,26 +241,42 @@ module ActiveRecord
     test "rolls back a transaction interrupted after its BEGIN" do
       interrupted = Class.new(Exception)
       connection = nil
+      begin_count = 0
+      sql_queries = nil
+      transaction_events = nil
       thread = Thread.new do
         Sample.connection_pool.with_connection do |conn|
           connection = conn
           connection.select_value("SELECT 1")
-          # Fire once: the rollback runs begin_db_transaction again.
-          trace = TracePoint.new(:return) do |tp|
-            if tp.method_id == :begin_db_transaction
-              trace.disable
+          raised = false
+          trace = TracePoint.new(:call, :return) do |tp|
+            next unless tp.method_id == :begin_db_transaction && tp.self == connection
+
+            if tp.event == :call
+              begin_count += 1
+            elsif !raised
+              raised = true
               raise interrupted
             end
           end
-          trace.enable(target_thread: Thread.current)
-          connection.transaction { Sample.create!(value: 1) }
-        ensure
-          trace&.disable
+          result = nil
+          notifications = capture_notifications(/\A(?:sql|(?:start_)?transaction)\.active_record\z/) do
+            trace.enable(target_thread: Thread.current)
+            connection.transaction { Sample.create!(value: 1) }
+          rescue interrupted
+            result = :interrupted
+          ensure
+            trace&.disable
+          end
+          sql_queries = notifications.select { |e| e.name == "sql.active_record" && e.payload[:name] == "TRANSACTION" }.map { |e| e.payload[:sql] }
+          transaction_events = notifications.reject { |e| e.name == "sql.active_record" }
+          result
         end
-      rescue interrupted
-        :interrupted
       end
       assert_equal :interrupted, thread.value
+      assert_equal 1, begin_count
+      assert_equal ["BEGIN", "ROLLBACK"], sql_queries
+      assert_empty transaction_events
       assert_includes Sample.connection_pool.connections, connection, "the connection was thrown away instead of rolled back"
 
       # The next request on that connection commits its writes.
@@ -268,6 +285,38 @@ module ActiveRecord
     ensure
       # Without the fix the connection holds its locks on samples.
       connection&.disconnect!
+    end
+
+    test "rolls back a transaction interrupted after its BEGIN with db_warnings_action = :raise" do
+      with_db_warnings_action(:raise) do
+        interrupted = Class.new(Exception)
+        connection = nil
+        thread = Thread.new do
+          Sample.connection_pool.with_connection do |conn|
+            connection = conn
+            connection.select_value("SELECT 1")
+            trace = TracePoint.new(:return) do |tp|
+              if tp.method_id == :begin_db_transaction
+                trace.disable
+                raise interrupted
+              end
+            end
+            trace.enable(target_thread: Thread.current)
+            connection.transaction { Sample.create!(value: 1) }
+          ensure
+            trace&.disable
+          end
+        rescue interrupted
+          :interrupted
+        end
+        assert_equal :interrupted, thread.value
+        assert_includes Sample.connection_pool.connections, connection, "the connection was thrown away instead of rolled back"
+
+        connection.execute("INSERT INTO samples (value) VALUES (2)")
+        assert_equal [2], Sample.pluck(:value)
+      ensure
+        connection&.disconnect!
+      end
     end
   end
 end

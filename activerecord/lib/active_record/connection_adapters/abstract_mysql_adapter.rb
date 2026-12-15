@@ -378,7 +378,7 @@ module ActiveRecord
       end
 
       def exec_rollback_db_transaction # :nodoc:
-        query_command("ROLLBACK", "TRANSACTION", allow_retry: false, materialize_transactions: true)
+        query_command("ROLLBACK", "TRANSACTION", allow_retry: false, materialize_transactions: false)
       end
 
       def exec_restart_db_transaction # :nodoc:

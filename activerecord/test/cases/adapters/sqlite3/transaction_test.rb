@@ -99,6 +99,104 @@ class SQLite3TransactionTest < ActiveRecord::SQLite3TestCase
     end
   end
 
+  test "resets the read_uncommitted PRAGMA when an isolated transaction is interrupted after its BEGIN" do
+    interrupted = Class.new(Exception)
+
+    [
+      [true, :begin_isolated_db_transaction],
+      [false, :begin_deferred_transaction]
+    ].each do |joinable, method_id|
+      with_connection(flags: shared_cache_flags) do |conn|
+        conn.connect!
+        assert_not(read_uncommitted?(conn))
+
+        trace = TracePoint.new(:return) do |tp|
+          if tp.method_id == method_id
+            trace.disable
+            raise interrupted
+          end
+        end
+
+        assert_raises(interrupted) do
+          trace.enable(target_thread: Thread.current)
+          conn.transaction(joinable: joinable, isolation: :read_uncommitted) do
+            conn.execute("SELECT 1")
+          end
+        ensure
+          trace.disable
+        end
+
+        assert_not(conn.instance_variable_get(:@raw_connection).transaction_active?)
+        assert_not(read_uncommitted?(conn))
+        assert_nil(conn.instance_variable_get(:@previous_read_uncommitted))
+
+        conn.transaction(joinable: joinable, isolation: :read_uncommitted) do
+          conn.execute("SELECT 1")
+          assert(read_uncommitted?(conn))
+        end
+
+        assert_not(read_uncommitted?(conn))
+      end
+    end
+  end
+
+  test "resets the read_uncommitted PRAGMA when an isolated transaction interrupted after its BEGIN is committed" do
+    interrupted = Class.new(Exception)
+
+    with_connection(flags: shared_cache_flags) do |conn|
+      conn.connect!
+      assert_not(read_uncommitted?(conn))
+
+      trace = TracePoint.new(:return) do |tp|
+        if tp.method_id == :begin_isolated_db_transaction
+          trace.disable
+          raise interrupted
+        end
+      end
+
+      conn.transaction(isolation: :read_uncommitted) do
+        trace.enable(target_thread: Thread.current)
+        conn.execute("SELECT 1")
+      rescue interrupted
+      ensure
+        trace.disable
+      end
+
+      assert_not(conn.instance_variable_get(:@raw_connection).transaction_active?)
+      assert_not(read_uncommitted?(conn))
+      assert_nil(conn.instance_variable_get(:@previous_read_uncommitted))
+    end
+  end
+
+  test "rolls back cleanly when an isolated transaction is interrupted between BEGIN and reading PRAGMA read_uncommitted" do
+    interrupted = Class.new(Exception)
+
+    with_connection(flags: shared_cache_flags) do |conn|
+      conn.connect!
+      assert_not(read_uncommitted?(conn))
+
+      trace = TracePoint.new(:return) do |tp|
+        if tp.method_id == :query_command && tp.self == conn
+          trace.disable
+          raise interrupted
+        end
+      end
+
+      assert_raises(interrupted) do
+        trace.enable(target_thread: Thread.current)
+        conn.transaction(isolation: :read_uncommitted) do
+          conn.execute("SELECT 1")
+        end
+      ensure
+        trace.disable
+      end
+
+      assert_not(conn.instance_variable_get(:@raw_connection).transaction_active?)
+      assert_not(read_uncommitted?(conn))
+      assert_nil(conn.instance_variable_get(:@previous_read_uncommitted))
+    end
+  end
+
   private
     def read_uncommitted?(conn)
       conn.instance_variable_get(:@raw_connection).get_first_value("PRAGMA read_uncommitted") != 0

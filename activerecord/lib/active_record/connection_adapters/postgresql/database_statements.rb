@@ -68,7 +68,7 @@ module ActiveRecord
         # Aborts a transaction.
         def exec_rollback_db_transaction # :nodoc:
           cancel_any_running_query
-          query_command("ROLLBACK", "TRANSACTION", allow_retry: false, materialize_transactions: true)
+          query_command("ROLLBACK", "TRANSACTION", allow_retry: false, materialize_transactions: false)
         end
 
         def rollback_savepoint_transaction(name) # :nodoc:
