@@ -373,6 +373,10 @@ module ActiveRecord
     #   # SELECT people.name, people.email_address FROM people WHERE id = 1 LIMIT 1
     #   # => [ 'David', 'david@loudthinking.com' ]
     def pick(*column_names)
+      if @none
+        return @async ? Promise::Complete.new(nil) : nil
+      end
+
       if loaded? && all_attributes?(column_names)
         result = records.pick(*column_names)
         return @async ? Promise::Complete.new(result) : result

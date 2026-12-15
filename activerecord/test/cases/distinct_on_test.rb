@@ -6,8 +6,11 @@ require "models/author"
 require "models/comment"
 require "models/topic"
 require "models/reply"
+require "support/async_helper"
 
 class DistinctOnTest < ActiveRecord::TestCase
+  include AsyncHelper
+
   fixtures :posts, :authors, :author_addresses, :comments, :topics
 
   class AuthorWithFirstPosts < ActiveRecord::Base
@@ -143,6 +146,21 @@ class DistinctOnTest < ActiveRecord::TestCase
     assert_equal ids.min, relation.pick(Post.arel_table[:id].minimum)
     assert_equal relation.to_a.group_by(&:type).transform_values(&:size).sort,
       relation.group(:type).pluck(:type, Arel.sql("COUNT(*)")).sort
+  end
+
+  def test_pick_aggregates_with_distinct_on_and_none
+    relation = Post.none.order(:author_id, :id).distinct_on(:author_id)
+
+    assert_no_queries do
+      assert_nil relation.pick(Arel.sql("COUNT(*)"))
+      assert_nil relation.pick(Arel.sql("MAX(posts.id)"))
+      assert_nil relation.pick(Post.arel_table[:id].count)
+      assert_nil relation.pick(Arel.sql("COUNT(*)"), Arel.sql("MAX(posts.id)"))
+      assert_nil Post.order(:author_id, :id).distinct_on(:author_id).none.pick(Arel.sql("COUNT(*)"))
+      assert_async_equal nil, relation.async_pick(Arel.sql("COUNT(*)"))
+      assert_async_equal nil, relation.async_pick(Arel.sql("MAX(posts.id)"))
+      assert_async_equal nil, relation.async_pick(Post.arel_table[:id].count)
+    end
   end
 
   def test_count_with_distinct_on
