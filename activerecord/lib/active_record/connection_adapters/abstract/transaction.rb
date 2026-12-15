@@ -559,6 +559,7 @@ module ActiveRecord
         @has_unmaterialized_transactions = false
         @materializing_transactions = false
         @lazy_transactions_enabled = true
+        @suppress_dirtying = false
       end
 
       def begin_transaction(isolation: nil, joinable: true, _lazy: true)
@@ -616,8 +617,16 @@ module ActiveRecord
         @lazy_transactions_enabled
       end
 
+      def without_dirtying_transaction
+        previous = @suppress_dirtying
+        @suppress_dirtying = true
+        yield
+      ensure
+        @suppress_dirtying = previous
+      end
+
       def dirty_current_transaction
-        current_transaction.dirty!
+        current_transaction.dirty! unless @suppress_dirtying
       end
 
       def restore_transactions

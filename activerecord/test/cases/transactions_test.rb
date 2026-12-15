@@ -1050,6 +1050,37 @@ class TransactionTest < ActiveRecord::TestCase
     end
   end if Topic.lease_connection.supports_savepoints?
 
+  def test_nested_transaction_delegates_to_create_savepoint_without_dirtying_transaction
+    connection = main_ractor_connection(Topic.lease_connection)
+    created_savepoints = []
+    connection.singleton_class.define_method(:create_savepoint) do |name = current_savepoint_name|
+      created_savepoints << name
+      execute("SAVEPOINT #{name}", "TRANSACTION")
+    end
+
+    Topic.transaction(joinable: false) do
+      Topic.transaction(requires_new: true) do
+        assert_kind_of ActiveRecord::ConnectionAdapters::SavepointTransaction, Topic.lease_connection.current_transaction
+        Topic.lease_connection.materialize_transactions
+
+        assert_equal ["active_record_1"], created_savepoints
+        assert_not_predicate connection.current_transaction, :dirty?
+        assert_not_predicate Topic.lease_connection.current_transaction, :dirty?
+      end
+    end
+
+    connection.transaction do
+      connection.create_savepoint("custom")
+
+      assert_equal ["active_record_1", "custom"], created_savepoints
+      assert_predicate connection.current_transaction, :dirty?
+    end
+  ensure
+    if connection&.singleton_class&.method_defined?(:create_savepoint, false)
+      connection.singleton_class.remove_method(:create_savepoint)
+    end
+  end if Topic.lease_connection.supports_savepoints?
+
   def test_releasing_named_savepoints
     Topic.transaction do
       Topic.lease_connection.materialize_transactions

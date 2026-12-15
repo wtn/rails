@@ -1442,6 +1442,36 @@ module ActiveRecord
         connection&.disconnect!
       end
 
+      test "reconnect! restores a savepoint created by a custom create_savepoint override" do
+        connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
+        created_savepoints = []
+        connection.singleton_class.define_method(:create_savepoint) do |name = current_savepoint_name|
+          created_savepoints << name
+          execute("SAVEPOINT #{name}", "TRANSACTION")
+        end
+
+        connection.begin_transaction(joinable: false)
+        connection.begin_transaction
+        assert_kind_of ActiveRecord::ConnectionAdapters::SavepointTransaction, connection.current_transaction
+        connection.materialize_transactions
+
+        assert_equal ["active_record_1"], created_savepoints
+        assert_not_predicate connection.current_transaction, :dirty?
+
+        drop_savepoint_once(connection)
+        connection.stub(:backoff, ->(_) { }) do
+          connection.reconnect!(restore_transactions: true)
+        end
+
+        assert_equal ["active_record_1", "active_record_1", "active_record_1"], created_savepoints
+        assert_equal 2, connection.open_transactions
+        assert_predicate connection.current_transaction, :materialized?
+        assert_not_predicate connection.current_transaction, :dirty?
+        assert raw_transaction_open?(connection)
+      ensure
+        connection&.disconnect!
+      end
+
       test "rollback after a restored savepoint lost its SAVEPOINT does not commit" do
         connection = without_ractor_proxy { ActiveRecord::Base.connection_pool }.send(:new_connection)
         count = "SELECT COUNT(*) FROM posts"
