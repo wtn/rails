@@ -159,6 +159,39 @@ class ShowExceptionsTest < ActionDispatch::IntegrationTest
     assert_equal "", body
   end
 
+  test "closes response body if custom exceptions app returns x-cascade pass" do
+    closed = false
+    exceptions_app = lambda do |_env|
+      body = ["passed"]
+      body.define_singleton_method(:close) { closed = true }
+      [404, { ActionDispatch::Constants::X_CASCADE => "pass" }, body]
+    end
+
+    @app = build_app(exceptions_app)
+
+    get "/method_not_allowed", env: { "action_dispatch.show_exceptions" => :all }
+    assert_response 405
+    assert_equal "", body
+    assert closed, "expected passed response body to be closed"
+  end
+
+  test "does not close response body if custom exceptions app does not return x-cascade pass" do
+    closed = false
+    body = ["custom error"]
+    body.define_singleton_method(:close) { closed = true }
+    exceptions_app = lambda do |_env|
+      [404, { "content-type" => "text/plain" }, body]
+    end
+
+    middleware = ActionDispatch::ShowExceptions.new(Boomer.new, exceptions_app)
+    env = Rack::MockRequest.env_for("/not_found", "action_dispatch.show_exceptions" => :all)
+
+    status, _headers, returned_body = middleware.call(env)
+    assert_equal 404, status
+    assert_same body, returned_body
+    assert_not closed
+  end
+
   test "bad params exception is returned in the correct format" do
     get "/bad_params", env: { "action_dispatch.show_exceptions" => :all }
     assert_equal "text/html; charset=utf-8", response.headers["content-type"]
