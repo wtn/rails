@@ -524,6 +524,186 @@ module ActiveRecord
         end
       end
 
+      def test_join_table_primary_keys_on_8_1_are_serial_on_postgresql
+        skip unless current_adapter?(:PostgreSQLAdapter)
+
+        tables = %i(compat_jt_pk compat_jt_custom_pk compat_jt_integer compat_jt_bigint
+                    compat_jt_hash compat_jt_hash_limit compat_jt_identity compat_jt_no_default
+                    compat_jt_no_pk compat_jt_composite compat_jt_reverted_drop compat_jt_v5_0
+                    compat_jt_schema)
+
+        migration = Class.new(ActiveRecord::Migration[8.1]) {
+          def up
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_pk, primary_key: :id
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_custom_pk, primary_key: :custom_id
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_integer, id: :integer
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_bigint, id: :bigint
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_hash, id: { type: :integer }
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_hash_limit, id: { type: :integer }, limit: 8
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_identity, id: :bigint, identity: true
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_no_default, id: :bigint, default: nil
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_no_pk
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_composite, primary_key: [:compat_a_id, :compat_b_id]
+            revert { drop_join_table :compat_a, :compat_b, table_name: :compat_jt_reverted_drop, primary_key: :id }
+          end
+        }.new
+
+        v5_0_migration = Class.new(ActiveRecord::Migration[5.0]) {
+          def up
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_v5_0, primary_key: :id
+          end
+        }.new
+
+        begin
+          migration.migrate(:up)
+          v5_0_migration.migrate(:up)
+
+          ActiveRecord::Schema[8.1].define do
+            create_join_table :compat_a, :compat_b, table_name: :compat_jt_schema, primary_key: :id
+          end
+
+          {
+            compat_jt_pk: ["id", "bigint"],
+            compat_jt_custom_pk: ["custom_id", "bigint"],
+            compat_jt_integer: ["id", "integer"],
+            compat_jt_bigint: ["id", "bigint"],
+            compat_jt_hash: ["id", "integer"],
+            compat_jt_hash_limit: ["id", "bigint"],
+            compat_jt_reverted_drop: ["id", "bigint"],
+            compat_jt_v5_0: ["id", "bigint"],
+            compat_jt_schema: ["id", "bigint"]
+          }.each do |table, (pk, sql_type)|
+            column = connection.columns(table).find { |c| c.name == pk }
+            assert_equal sql_type, column.sql_type, table
+            assert_predicate column, :serial?, table
+            assert_equal pk, connection.primary_key(table), table
+          end
+
+          assert_equal "integer", connection.columns(:compat_jt_v5_0).find { |c| c.name == "compat_a_id" }.sql_type
+
+          column = connection.columns(:compat_jt_identity).find { |c| c.name == "id" }
+          assert_predicate column, :identity?
+
+          column = connection.columns(:compat_jt_no_default).find { |c| c.name == "id" }
+          assert_not_predicate column, :auto_incremented_by_db?
+
+          assert_nil connection.primary_key(:compat_jt_no_pk)
+          assert_equal ["compat_a_id", "compat_b_id"], connection.primary_key(:compat_jt_composite)
+        ensure
+          tables.each { |table| connection.drop_table table, if_exists: true }
+        end
+      end
+
+      def test_reverted_bulk_change_table_primary_keys_on_8_1_are_serial_on_postgresql
+        skip unless current_adapter?(:PostgreSQLAdapter)
+
+        tables = %i(compat_bulk_pk compat_bulk_integer_pk compat_bulk_bigint_pk
+                    compat_bulk_ref_pk compat_bulk_belongs_to_pk
+                    compat_bulk_identity_pk compat_bulk_no_default_pk
+                    compat_bulk_current_pk)
+
+        migration = Class.new(ActiveRecord::Migration[8.1]) {
+          def change
+            change_table(:compat_bulk_pk, bulk: true) { |t| t.remove :id, type: :primary_key }
+            change_table(:compat_bulk_integer_pk, bulk: true) { |t| t.remove :old_pk, type: :integer, primary_key: true }
+            change_table(:compat_bulk_bigint_pk, bulk: true) { |t| t.remove :old_pk, type: :bigint, primary_key: true }
+            change_table(:compat_bulk_ref_pk, bulk: true) { |t| t.remove_references :user, primary_key: true }
+            change_table(:compat_bulk_belongs_to_pk, bulk: true) { |t| t.remove_belongs_to :user, type: :primary_key }
+            change_table(:compat_bulk_identity_pk, bulk: true) { |t| t.remove :id, type: :bigint, identity: true, primary_key: true }
+            change_table(:compat_bulk_no_default_pk, bulk: true) { |t| t.remove :id, type: :bigint, default: nil, primary_key: true }
+          end
+        }.new
+
+        current_migration = Class.new(ActiveRecord::Migration::Current) {
+          def change
+            change_table(:compat_bulk_current_pk, bulk: true) { |t| t.remove :id, type: :primary_key }
+          end
+        }.new
+
+        begin
+          connection.create_table(:compat_bulk_pk, id: :bigserial) { |t| t.string :name }
+          connection.create_table(:compat_bulk_integer_pk, id: false) do |t|
+            t.primary_key :old_pk, :serial
+            t.string :name
+          end
+          connection.create_table(:compat_bulk_bigint_pk, id: false) do |t|
+            t.primary_key :old_pk, :bigserial
+            t.string :name
+          end
+          connection.create_table(:compat_bulk_ref_pk, id: false) do |t|
+            t.references :user, type: :bigserial, primary_key: true
+            t.string :name
+          end
+          connection.create_table(:compat_bulk_belongs_to_pk, id: false) do |t|
+            t.belongs_to :user, type: :bigserial, primary_key: true
+            t.string :name
+          end
+          connection.create_table(:compat_bulk_identity_pk, id: :bigint, identity: true) { |t| t.string :name }
+          connection.create_table(:compat_bulk_no_default_pk, id: :bigint, default: nil) { |t| t.string :name }
+          connection.create_table(:compat_bulk_current_pk) { |t| t.string :name }
+
+          migration.migrate(:up)
+          migration.migrate(:down)
+
+          current_migration.migrate(:up)
+          current_migration.migrate(:down)
+
+          {
+            compat_bulk_pk: ["id", "bigint"],
+            compat_bulk_integer_pk: ["old_pk", "integer"],
+            compat_bulk_bigint_pk: ["old_pk", "bigint"],
+            compat_bulk_ref_pk: ["user_id", "bigint"],
+            compat_bulk_belongs_to_pk: ["user_id", "bigint"]
+          }.each do |table, (pk, sql_type)|
+            column = connection.columns(table).find { |c| c.name == pk }
+            assert_equal sql_type, column.sql_type, table
+            assert_predicate column, :serial?, table
+            assert_equal pk, connection.primary_key(table), table
+          end
+
+          column = connection.columns(:compat_bulk_identity_pk).find { |c| c.name == "id" }
+          assert_predicate column, :identity?
+
+          column = connection.columns(:compat_bulk_no_default_pk).find { |c| c.name == "id" }
+          assert_not_predicate column, :auto_incremented_by_db?
+
+          column = connection.columns(:compat_bulk_current_pk).find { |c| c.name == "id" }
+          assert_predicate column, :identity?
+        ensure
+          tables.each { |table| connection.drop_table table, if_exists: true }
+        end
+      end
+
+      def test_reverted_bulk_change_table_primary_key_with_table_name_prefix_on_8_1_on_postgresql
+        skip unless current_adapter?(:PostgreSQLAdapter)
+
+        ActiveRecord::Base.with(table_name_prefix: "p_") do
+          connection.create_table(:p_compat_bulk_prefix, id: :bigserial) { |t| t.string :name }
+
+          migration = Class.new(ActiveRecord::Migration[8.1]) {
+            def change
+              change_table(:compat_bulk_prefix, bulk: true) do |t|
+                t.remove :id, type: :primary_key
+                t.string :extra
+              end
+            end
+          }.new
+
+          migration.migrate(:up)
+          assert_not connection.column_exists?(:p_compat_bulk_prefix, :id)
+          assert connection.column_exists?(:p_compat_bulk_prefix, :extra)
+
+          migration.migrate(:down)
+          column = connection.columns(:p_compat_bulk_prefix).find { |c| c.name == "id" }
+          assert_equal "bigint", column.sql_type
+          assert_predicate column, :serial?
+          assert_equal "id", connection.primary_key(:p_compat_bulk_prefix)
+          assert_not connection.column_exists?(:p_compat_bulk_prefix, :extra)
+        ensure
+          connection.drop_table :p_compat_bulk_prefix, if_exists: true
+        end
+      end
+
       def test_remove_index_honors_table_name_prefix_on_4_2
         prefix_was = ActiveRecord::Base.table_name_prefix
         ActiveRecord::Base.table_name_prefix = "p_"

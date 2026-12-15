@@ -64,21 +64,33 @@ module ActiveRecord
           PRIMARY_KEY_OPTIONS = [:limit, :default, :precision, :identity].freeze
 
           def create_table(table_name, **options)
-            if id = options.fetch(:id, :primary_key)
-              primary_key_options = options.slice(*PRIMARY_KEY_OPTIONS)
+            options = serial_primary_key_table_options(options)
+            super
+          end
 
-              if id.is_a?(Hash)
-                type, primary_key_options = serial_primary_key(
-                  id.fetch(:type, :primary_key), primary_key_options.merge(id.except(:type))
-                )
-                options = options.except(*PRIMARY_KEY_OPTIONS).merge(id: primary_key_options.merge(type: type))
+          def create_join_table(table_1, table_2, **options)
+            default_id = options[:primary_key] && !options[:primary_key].is_a?(Array) ? :primary_key : false
+            options = serial_primary_key_table_options(options, default_id: default_id)
+            super
+          end
+
+          def bulk_change_table(table_name, operations)
+            operations = operations.map do |command, args, kwargs, *rest|
+              case command
+              when :add_column
+                type, options = serial_primary_key_column(args[2], kwargs)
+                [command, [args[0], args[1], type], options, *rest]
+              when :add_columns
+                type, options = serial_primary_key_column(kwargs[:type], kwargs.except(:type))
+                [command, args, options.merge(type: type), *rest]
+              when :add_reference, :add_belongs_to
+                [command, args, serial_primary_key_reference(kwargs), *rest]
               else
-                type, primary_key_options = serial_primary_key(id, primary_key_options)
-                options = options.except(*PRIMARY_KEY_OPTIONS).merge(primary_key_options, id: type)
+                [command, args, kwargs, *rest]
               end
             end
 
-            super
+            super(table_name, operations)
           end
 
           def add_column(table_name, column_name, type, **options)
@@ -103,6 +115,25 @@ module ActiveRecord
           def disable_extension(...)
             ActiveRecord.deprecator.silence { super }
           end
+
+          private
+            def serial_primary_key_table_options(options, default_id: :primary_key)
+              if id = options.fetch(:id, default_id)
+                primary_key_options = options.slice(*PRIMARY_KEY_OPTIONS)
+
+                if id.is_a?(Hash)
+                  type, primary_key_options = serial_primary_key(
+                    id.fetch(:type, :primary_key), primary_key_options.merge(id.except(:type))
+                  )
+                  options.except(*PRIMARY_KEY_OPTIONS).merge(id: primary_key_options.merge(type: type))
+                else
+                  type, primary_key_options = serial_primary_key(id, primary_key_options)
+                  options.except(*PRIMARY_KEY_OPTIONS).merge(primary_key_options, id: type)
+                end
+              else
+                options
+              end
+            end
         end
 
         class V7_0 < V8_1
