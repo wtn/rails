@@ -233,10 +233,10 @@ module ActiveRecord
     # [#<Person id:4>, #<Person id:3>, #<Person id:2>]
     # ```
     def last(limit = nil)
-      return find_last(limit) if loaded? || has_limit_or_offset? || distinct_on_values.any?
+      return find_last(limit) if loaded? || has_limit_or_offset?
 
-      result = ordered_relation.limit(limit)
-      result = result.reverse_order!
+      result = ordered_relation.reverse_order
+      result = result.limit!(limit) if limit
 
       limit ? result.reverse : result.first
     end
@@ -687,7 +687,7 @@ module ActiveRecord
         else
           relation = ordered_relation
 
-          if relation.order_values.empty? || relation.has_limit_or_offset? || relation.distinct_on_values.any?
+          if relation.order_values.empty? || relation.has_limit_or_offset?
             relation.records[-index]
           else
             relation.reverse_order.offset(index - 1).first
