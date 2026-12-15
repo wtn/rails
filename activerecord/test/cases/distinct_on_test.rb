@@ -4,11 +4,12 @@ require "cases/helper"
 require "models/post"
 require "models/author"
 require "models/comment"
+require "models/edge"
 require "models/topic"
 require "models/reply"
 
 class DistinctOnTest < ActiveRecord::TestCase
-  fixtures :posts, :authors, :author_addresses, :comments, :topics
+  fixtures :posts, :authors, :author_addresses, :comments, :edges, :topics
 
   class AuthorWithFirstPosts < ActiveRecord::Base
     self.table_name = "authors"
@@ -245,10 +246,26 @@ class DistinctOnTest < ActiveRecord::TestCase
 
   def test_distinct_on_with_last_and_second_to_last
     posts = Post.order(:author_id, :id).distinct_on(:author_id).to_a
+    relation = Post.order(:author_id, :id).distinct_on(:author_id)
 
-    assert_equal posts.last, Post.order(:author_id, :id).distinct_on(:author_id).last
-    assert_equal posts.last(2), Post.order(:author_id, :id).distinct_on(:author_id).last(2)
-    assert_equal posts[-2], Post.order(:author_id, :id).distinct_on(:author_id).second_to_last
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts.last, relation.last }
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts.last(2), relation.last(2) }
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts[-2], relation.second_to_last }
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts[-3], relation.third_to_last }
+    assert_not_predicate relation, :loaded?
+
+    assert_equal posts[0, 2].last, relation.limit(2).last
+    assert_equal posts[0, 2].last(2), relation.limit(2).last(2)
+    assert_equal posts[0, 2][-2], relation.limit(2).second_to_last
+    assert_equal posts[1..].last, relation.offset(1).last
+    assert_equal posts[1..][-2], relation.offset(1).second_to_last
+
+    loaded = relation.load
+    assert_no_queries do
+      assert_equal posts.last, loaded.last
+      assert_equal posts.last(2), loaded.last(2)
+      assert_equal posts[-2], loaded.second_to_last
+    end
   end
 
   def test_find_each_with_distinct_on
@@ -419,6 +436,51 @@ class DistinctOnTest < ActiveRecord::TestCase
     assert_equal posts.first, Post.distinct_on(:author_id).first
     assert_equal posts.second, Post.distinct_on(:author_id).second
     assert_equal posts.first(2), Post.distinct_on(:author_id).first(2)
+  end
+
+  def test_last_with_distinct_on_and_no_order
+    # posts(:welcome) has id: 1, author_id: 1; posts(:authorless) has id: 3, author_id: 0.
+    # Ordering by author_id differs from ordering by primary key (id).
+    relation = Post.where(id: [posts(:welcome).id, posts(:authorless).id]).distinct_on(:author_id)
+
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts(:authorless), relation.last }
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal [posts(:welcome), posts(:authorless)], relation.last(2) }
+    assert_queries_match(/LIMIT|ROWNUM <=|FETCH FIRST/) { assert_equal posts(:welcome), relation.second_to_last }
+    assert_not_predicate relation, :loaded?
+
+    # posts(:welcome) has legacy_comments_count: 2; posts(:eager_other) has legacy_comments_count: 1.
+    # Ordering by implicit_order_column differs from both id and author_id order.
+    Post.with(implicit_order_column: :legacy_comments_count) do
+      implicit_relation = Post.where(id: [posts(:welcome).id, posts(:eager_other).id]).distinct_on(:author_id)
+
+      assert_equal posts(:eager_other), implicit_relation.first
+      assert_equal posts(:welcome), implicit_relation.last
+      assert_equal [posts(:eager_other), posts(:welcome)], implicit_relation.last(2)
+      assert_equal posts(:eager_other), implicit_relation.second_to_last
+      assert_not_predicate implicit_relation, :loaded?
+    end
+  end
+
+  def test_last_with_distinct_on_without_order_columns
+    assert_nil Edge.primary_key
+    assert_nil Edge.implicit_order_column
+    assert_nil Edge.query_constraints_list
+
+    assert_raises(ActiveRecord::MissingRequiredOrderError) { Edge.distinct_on(:source_id).last }
+    assert_raises(ActiveRecord::MissingRequiredOrderError) { Edge.distinct_on(:source_id).last(2) }
+    assert_raises(ActiveRecord::MissingRequiredOrderError) { Edge.distinct_on(:source_id).second_to_last }
+
+    ActiveRecord.with(raise_on_missing_required_finder_order_columns: false) do
+      assert_raises(ActiveRecord::IrreversibleOrderError) do
+        assert_deprecated(/Calling order dependent finder methods/, ActiveRecord.deprecator) do
+          Edge.distinct_on(:source_id).last
+        end
+      end
+
+      assert_deprecated(/Calling order dependent finder methods/, ActiveRecord.deprecator) do
+        assert_kind_of Edge, Edge.distinct_on(:source_id).second_to_last
+      end
+    end
   end
 
   def test_reverse_order_with_distinct_on
