@@ -511,8 +511,17 @@ module ActiveRecord
       end
 
       @association_cache&.each do |name, assoc|
-        next unless assoc.loaded? && assoc.reflection.strict_loading?
-        next unless assoc.reflection.equal?(klass.reflect_on_association(name))
+        next unless assoc.loaded?
+
+        reflection = assoc.reflection
+        strict_loading = if reflection.options.key?(:strict_loading)
+          reflection.strict_loading?
+        else
+          became.strict_loading? && !became.strict_loading_n_plus_one_only?
+        end
+        next unless strict_loading
+        next unless reflection.equal?(klass.reflect_on_association(name))
+
         became.association(name).target = assoc.target
       end
 

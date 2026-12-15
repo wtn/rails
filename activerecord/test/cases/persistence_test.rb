@@ -13,6 +13,7 @@ require "models/reply"
 require "models/category"
 require "models/company"
 require "models/developer"
+require "models/mentor"
 require "models/computer"
 require "models/project"
 require "models/minimalistic"
@@ -652,6 +653,91 @@ class PersistenceTest < ActiveRecord::TestCase
     firm = Firm.preload(:account).first!
     agency = firm.becomes(Agency)
     assert_not_predicate agency.association(:account), :loaded?
+  end
+
+  def test_becomes_keeps_strict_loading_by_default_association_cache
+    Developer.with(strict_loading_by_default: true) do
+      ship = Ship.create!(name: "Endurance", developer: Developer.first)
+      developer = Developer.preload(:ship, :audit_logs).find(ship.developer_id)
+      sub = developer.becomes(SubDeveloper)
+
+      assert_predicate sub, :strict_loading?
+      assert_predicate sub.association(:ship), :loaded?
+      assert_equal ship, sub.ship
+      assert_predicate sub.association(:audit_logs), :loaded?
+      assert_equal developer.audit_logs.to_a, sub.audit_logs.to_a
+    end
+  end
+
+  def test_becomes_keeps_strict_loading_by_default_association_cache_from_base_class
+    ActiveRecord::Base.with(strict_loading_by_default: true) do
+      base = Class.new(ActiveRecord::Base) do
+        self.table_name = "developers"
+        has_one :ship, foreign_key: :developer_id
+
+        def self.name
+          "StrictDeveloper"
+        end
+      end
+      subclass = Class.new(base) do
+        def self.name
+          "StrictSubDeveloper"
+        end
+      end
+
+      ship = Ship.create!(name: "Endurance", developer: Developer.first)
+      developer = base.preload(:ship).find(ship.developer_id)
+      sub = developer.becomes(subclass)
+
+      assert_predicate sub, :strict_loading?
+      assert_predicate sub.association(:ship), :loaded?
+      assert_equal ship, sub.ship
+    end
+  end
+
+  def test_becomes_keeps_association_cache_when_target_class_enables_strict_loading_by_default
+    strict_sub_developer = Class.new(Developer) do
+      self.strict_loading_by_default = true
+    end
+
+    ship = Ship.create!(name: "Endurance", developer: Developer.first)
+    developer = Developer.preload(:ship).find(ship.developer_id)
+    sub = developer.becomes(strict_sub_developer)
+
+    assert_not_predicate developer, :strict_loading?
+    assert_predicate sub, :strict_loading?
+    assert_predicate sub.association(:ship), :loaded?
+    assert_equal ship, sub.ship
+  end
+
+  def test_becomes_does_not_copy_strict_loading_false_association_when_strict_loading_by_default
+    Developer.with(strict_loading_by_default: true) do
+      mentor = Mentor.create!(name: "Obi-Wan")
+      dev = Developer.first
+      dev.update_column(:mentor_id, mentor.id)
+
+      developer = Developer.preload(:strict_loading_off_mentor).find(dev.id)
+      sub = developer.becomes(SubDeveloper)
+
+      assert_predicate sub, :strict_loading?
+      assert_not_predicate sub.association(:strict_loading_off_mentor), :loaded?
+      assert_equal mentor, sub.strict_loading_off_mentor
+    end
+  end
+
+  def test_becomes_does_not_copy_strict_loading_by_default_association_in_n_plus_one_only_mode
+    Developer.with(strict_loading_by_default: true, strict_loading_mode: :n_plus_one_only) do
+      ship = Ship.create!(name: "Endurance", developer: Developer.first)
+      developer = Developer.preload(:ship, :strict_loading_ship).find(ship.developer_id)
+      sub = developer.becomes(SubDeveloper)
+
+      assert_predicate sub, :strict_loading?
+      assert_predicate sub, :strict_loading_n_plus_one_only?
+      assert_not_predicate sub.association(:ship), :loaded?
+      assert_equal ship, sub.ship
+      assert_predicate sub.association(:strict_loading_ship), :loaded?
+      assert_equal ship, sub.strict_loading_ship
+    end
   end
 
   def test_delete_many
