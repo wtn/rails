@@ -827,6 +827,187 @@ module ActiveRecord
         maintenance&.join(5)
       end
 
+      def test_disconnect_during_keepalive_wakes_checkouts_already_waiting_for_maintenance
+        pool = new_pool_with_options(max_connections: 2, checkout_timeout: 0.05, reaping_frequency: nil, async: false)
+        conn = pool.checkout
+        pool.checkin conn
+
+        pinging, resume = Concurrent::Event.new, Concurrent::Event.new
+        conn.define_singleton_method(:active?) do
+          pinging.set
+          raise "the ping was not resumed" unless resume.wait(5)
+          true
+        end
+
+        maintenance = Thread.new do
+          pool.keep_alive(-1)
+          nil
+        rescue ActiveRecordError => error
+          error
+        end
+        assert pinging.wait(5), "keep_alive did not ping the connection"
+
+        pool.disconnect!
+
+        waiter = Thread.new do
+          new_conn = pool.checkout(5.0)
+          pool.checkin(new_conn)
+          new_conn
+        rescue ActiveRecord::ConnectionTimeoutError => error
+          error
+        end
+        wait_until("the checkout did not wait for maintenance") { pool.num_waiting_in_queue == 1 }
+
+        resume.set
+        assert maintenance.join(5), "keep_alive did not return"
+        assert_equal "Cannot expire connection, it is not currently leased.", maintenance.value&.message
+
+        assert waiter.join(2), "the checkout remained waiting after maintenance failed to return its connection"
+        assert_kind_of ActiveRecord::ConnectionAdapters::AbstractAdapter, waiter.value
+        assert_not_same conn, waiter.value
+      ensure
+        resume&.set
+        maintenance&.kill&.join(5)
+        waiter&.kill&.join(5)
+      end
+
+      def test_failed_return_from_maintenance_only_wakes_excess_waiters
+        pool = new_pool_with_options(max_connections: 3, checkout_timeout: 0.05, reaping_frequency: nil, async: false)
+        conn1 = pool.checkout
+        conn2 = pool.checkout
+        pool.checkin conn1
+        pool.checkin conn2
+
+        pinging1, resume1 = Concurrent::Event.new, Concurrent::Event.new
+        pinging2, resume2 = Concurrent::Event.new, Concurrent::Event.new
+        [
+          [conn1, pinging1, resume1],
+          [conn2, pinging2, resume2],
+        ].each do |conn, pinging, resume|
+          conn.define_singleton_method(:active?) do
+            pinging.set
+            raise "the ping was not resumed" unless resume.wait(5)
+            true
+          end
+        end
+
+        maintenance1 = Thread.new do
+          pool.keep_alive(-1)
+          nil
+        rescue ActiveRecordError => error
+          error
+        end
+        maintenance2 = Thread.new do
+          pool.keep_alive(-1)
+          nil
+        rescue ActiveRecordError => error
+          error
+        end
+        assert pinging1.wait(5), "keep_alive did not ping first connection"
+        assert pinging2.wait(5), "keep_alive did not ping second connection"
+
+        pool.disconnect!
+
+        checked_out = Concurrent::Array.new
+        release = Concurrent::Event.new
+        waiters = 2.times.map do
+          Thread.new do
+            new_conn = pool.checkout(5.0)
+            checked_out << new_conn
+            release.wait(5)
+            pool.checkin(new_conn)
+            new_conn
+          rescue ActiveRecord::ConnectionTimeoutError => error
+            error
+          end
+        end
+        wait_until("both checkouts did not wait for maintenance") { pool.num_waiting_in_queue == 2 }
+
+        resume1.set
+        wait_until("one waiter did not establish a connection") { checked_out.size == 1 }
+        assert_equal 1, pool.num_waiting_in_queue
+
+        resume2.set
+        wait_until("the second waiter did not establish a connection") { checked_out.size == 2 }
+        assert_equal 0, pool.num_waiting_in_queue
+
+        assert maintenance1.join(5), "first keep_alive did not return"
+        assert maintenance2.join(5), "second keep_alive did not return"
+
+        release.set
+        waiters.each do |waiter|
+          assert waiter.join(5), "waiter did not finish"
+          assert_kind_of ActiveRecord::ConnectionAdapters::AbstractAdapter, waiter.value
+          assert_not_same conn1, waiter.value
+          assert_not_same conn2, waiter.value
+        end
+        assert_not_same waiters[0].value, waiters[1].value
+      ensure
+        resume1&.set
+        resume2&.set
+        release&.set
+        [maintenance1, maintenance2, *waiters].each { |thread| thread&.kill&.join(5) }
+      end
+
+      def test_failed_return_from_maintenance_does_not_wake_waiting_checkouts_during_a_group_action
+        pool = new_pool_with_options(max_connections: 2, checkout_timeout: 0.05, reaping_frequency: nil, async: false)
+        conn1 = pool.checkout
+        pool.checkin conn1
+
+        pinging, resume = Concurrent::Event.new, Concurrent::Event.new
+        conn1.define_singleton_method(:active?) do
+          pinging.set
+          raise "the ping was not resumed" unless resume.wait(5)
+          true
+        end
+
+        maintenance = Thread.new do
+          pool.keep_alive(-1)
+          nil
+        rescue ActiveRecordError => error
+          error
+        end
+        assert pinging.wait(5), "keep_alive did not ping the connection"
+
+        pool.disconnect!
+        pool.checkout_timeout = 5.0
+
+        waiter = Thread.new do
+          new_conn = pool.checkout
+          pool.checkin(new_conn)
+          new_conn
+        end
+        wait_until("the checkout did not wait for maintenance") { pool.num_waiting_in_queue == 1 }
+
+        conn2 = pool.checkout
+
+        # Blocks new connections, then waits for conn2
+        disconnecter = Thread.new { pool.disconnect }
+        wait_until("disconnect did not wait") { pool.num_waiting_in_queue == 2 }
+
+        woken = false
+        pool.instance_variable_get(:@available).define_singleton_method(:wake_all) do
+          woken = true
+          super()
+        end
+
+        resume.set
+        assert maintenance.join(5), "keep_alive did not return"
+        assert_not woken, "the waiting threads were woken up ahead of the disconnect"
+
+        pool.checkin(conn2)
+        assert disconnecter.join(5), "disconnect did not finish"
+        assert_nil disconnecter.value
+        assert waiter.join(5), "the checkout did not get a connection once the disconnect finished"
+        assert_kind_of ActiveRecord::ConnectionAdapters::AbstractAdapter, waiter.value
+        assert_not_same conn1, waiter.value
+        assert_not_same conn2, waiter.value
+      ensure
+        pool.checkout_timeout = 0.05 if pool
+        resume&.set
+        [maintenance, waiter, disconnecter].each { |thread| thread&.kill&.join(5) }
+      end
+
       def test_remove_connection
         conn = @pool.checkout
         assert_predicate conn, :in_use?
