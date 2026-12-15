@@ -1124,11 +1124,16 @@ module ActiveRecord
         # created and hasn't been used yet). We'll put it at the back of the
         # queue.
         def return_from_maintenance(conn)
+          returned = false
           synchronize do
             conn.expire(false)
             @available.add_back(conn)
+            returned = true
           ensure
             @maintaining -= 1
+            if !returned && !self.discarded? && @maintaining < @available.num_waiting && can_establish_new_connection?
+              @available.wake_all
+            end
           end
         end
 
@@ -1324,13 +1329,20 @@ module ActiveRecord
           return unless @maintaining > 0
 
           synchronize do
+            return if self.discarded?
             return unless @maintaining > @available.num_waiting
 
             # Maintenance work (e.g. a keepalive ping) can stall for reasons outside
             # our control, such as a slow or unresponsive database server, so this
             # wait must stay bounded by the caller's own checkout_timeout rather than
             # assume maintenance always finishes quickly.
-            @available.poll(checkout_timeout)
+            #
+            # If a connection under maintenance fails to return (e.g. after a
+            # forced disconnect stole it), wake up when there are more waiters
+            # than remaining maintenance connections and room to establish one.
+            @available.poll(checkout_timeout) do
+              self.discarded? || (@maintaining < @available.num_waiting && can_establish_new_connection?)
+            end
           end
         end
 
