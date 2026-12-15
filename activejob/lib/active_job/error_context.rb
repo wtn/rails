@@ -10,13 +10,17 @@ module ActiveJob
       end
 
       def marshal_dump
+        return unless @job&.class&.name
+
         @job.serialize
       rescue SerializationError
         nil
       end
 
       def marshal_load(data)
-        @job = ActiveJob::Base.deserialize(data) if data
+        @job = data ? ActiveJob::Base.deserialize(data) : nil
+      rescue UnknownJobClassError, DeserializationError
+        @job = nil
       end
     end
 
@@ -30,8 +34,8 @@ module ActiveJob
       return context unless context[:job].nil?
 
       while error
-        if attachment = error.instance_variable_get(:@__active_job)
-          context[:job] = attachment.job
+        if job = error.instance_variable_get(:@__active_job)&.job
+          context[:job] = job
           break
         end
         error = error.cause

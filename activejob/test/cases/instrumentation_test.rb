@@ -89,17 +89,118 @@ class InstrumentationTest < ActiveSupport::TestCase
     end
   end
 
+  class UndeserializableJob < ActiveJob::Base
+    def perform
+      raise ArgumentError
+    end
+
+    def deserialize(_job_data)
+      raise "corrupt payload"
+    rescue
+      raise ActiveJob::DeserializationError
+    end
+  end
+
+  class WrappingUnserializableArgumentJob < ActiveJob::Base
+    def perform(inner_job, _object)
+      inner_job.perform_now
+    rescue
+      raise RuntimeError, "wrapped"
+    end
+  end
+
   test "an escaping job error can be marshalled when the job arguments can't be serialized" do
     job = UnserializableArgumentJob.new(Object.new)
     assert_raises(ActiveJob::SerializationError) { job.serialize }
 
     error = assert_raises(ArgumentError) { job.perform_now }
     loaded = Marshal.load(Marshal.dump(error))
+    reloaded = Marshal.load(Marshal.dump(loaded))
 
+    ActiveSupport::ExecutionContext.clear
     report = assert_error_reported(ArgumentError) do
+      ActiveSupport.error_reporter.report(reloaded)
+    end
+
+    assert_not report.context.key?(:job)
+  end
+
+  test "an escaping job error can be marshalled for an anonymous job class" do
+    job_class = Class.new(ActiveJob::Base) do
+      def perform
+        raise ArgumentError
+      end
+    end
+    job = job_class.new
+
+    error = assert_raises(ArgumentError) { job.perform_now }
+    loaded = Marshal.load(Marshal.dump(error))
+    reloaded = Marshal.load(Marshal.dump(loaded))
+
+    in_process_report = assert_error_reported(ArgumentError) do
+      ActiveSupport.error_reporter.report(error)
+    end
+    assert_equal job.job_id, in_process_report.context[:job]&.job_id
+
+    ActiveSupport::ExecutionContext.clear
+    report = assert_error_reported(ArgumentError) do
+      ActiveSupport.error_reporter.report(reloaded)
+    end
+
+    assert_not report.context.key?(:job)
+  end
+
+  test "an escaping job error can be unmarshalled when the job class is no longer defined" do
+    job_class = Class.new(ActiveJob::Base) do
+      def perform
+        raise ArgumentError
+      end
+    end
+    self.class.const_set(:TemporaryJob, job_class)
+
+    begin
+      error = assert_raises(ArgumentError) { job_class.perform_now }
+      dumped = Marshal.dump(error)
+    ensure
+      self.class.send(:remove_const, :TemporaryJob)
+    end
+
+    loaded = Marshal.load(dumped)
+    reloaded = Marshal.load(Marshal.dump(loaded))
+
+    ActiveSupport::ExecutionContext.clear
+    report = assert_error_reported(ArgumentError) do
+      ActiveSupport.error_reporter.report(reloaded)
+    end
+
+    assert_not report.context.key?(:job)
+  end
+
+  test "an escaping job error can be unmarshalled when job deserialization fails" do
+    error = assert_raises(ArgumentError) { UndeserializableJob.perform_now }
+    loaded = Marshal.load(Marshal.dump(error))
+    reloaded = Marshal.load(Marshal.dump(loaded))
+
+    ActiveSupport::ExecutionContext.clear
+    report = assert_error_reported(ArgumentError) do
+      ActiveSupport.error_reporter.report(reloaded)
+    end
+
+    assert_not report.context.key?(:job)
+  end
+
+  test "error context falls through to cause when an outer job attachment was dropped during marshalling" do
+    inner_job = AfterDiscardRetryJob.new("AfterDiscardRetryJob::UnhandledError", 2)
+    outer_job = WrappingUnserializableArgumentJob.new(inner_job, Object.new)
+
+    error = assert_raises(RuntimeError) { outer_job.perform_now }
+    loaded = Marshal.load(Marshal.dump(error))
+
+    ActiveSupport::ExecutionContext.clear
+    report = assert_error_reported(RuntimeError) do
       ActiveSupport.error_reporter.report(loaded)
     end
 
-    assert_nil report.context[:job]
+    assert_equal inner_job.job_id, report.context[:job]&.job_id
   end
 end
