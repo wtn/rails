@@ -278,10 +278,12 @@ module ActionCable
           check_subscribed!
 
           broadcasting = String(broadcasting_for(stream_or_object))
-          raise "Stream #{broadcasting} has not been started" unless subscription.stream_names.include?(broadcasting)
+          handler = subscription.send(:streams).fetch(broadcasting) do
+            raise "Stream #{broadcasting} has not been started"
+          end
 
           payload = coder ? coder.encode(message) : message
-          testserver.streams[broadcasting].dup.each { |handler| handler.call(payload) }
+          handler.call(payload)
         end
 
         # Returns messages transmitted into channel
