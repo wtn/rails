@@ -114,9 +114,12 @@ module ActiveModel
         # User.normalize_value_for(:phone, "+1 (555) 867-5309") # => "5558675309"
         # ```
         def normalizes(*names, with:, apply_to_nil: false)
-          decorate_attributes(names) do |name, cast_type|
+          decorator = ->(_name, cast_type) do
             NormalizedValueType.new(cast_type: cast_type, normalizer: with, normalize_nil: apply_to_nil)
           end
+
+          attribute_names = respond_to?(:decorate_delegated_json_types) ? decorate_delegated_json_types(names, &decorator) : names
+          decorate_attributes(attribute_names, &decorator) unless attribute_names.empty?
 
           names = names.map(&:to_sym)
           ActiveSupport::ClassAttribute.update(self, :normalized_attributes) do |attributes|
@@ -142,7 +145,10 @@ module ActiveModel
         # # => "cruise-control@example.com"
         # ```
         def normalize_value_for(name, value)
-          type_for_attribute(name).cast(value)
+          type = type_for_attribute(name) do |attr_name|
+            delegated_json_type(attr_name) if respond_to?(:delegated_json_type)
+          end
+          (type || ActiveModel::Type.default_value).cast(value)
         end
       end
 

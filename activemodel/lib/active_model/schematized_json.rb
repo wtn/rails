@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "active_support/core_ext/enumerable"
 require "active_support/core_ext/hash/reverse_merge"
 require "active_support/core_ext/string/filters"
 require "active_support/core_ext/symbol/starts_ends_with"
@@ -10,6 +11,7 @@ module ActiveModel
 
     included do
       class_attribute :schematized_json_attributes, instance_accessor: false, default: [].freeze # :nodoc:
+      class_attribute :_delegated_json_types, instance_accessor: false, default: {}.freeze # :nodoc:
     end
 
     module ClassMethods
@@ -46,7 +48,7 @@ module ActiveModel
 
       # Like `has_json` but each schema key also becomes its own set of accessor methods.
       #
-      # Each key is declared as an attribute with the schema's type, so `normalizes` applies to it however
+      # Each key uses the schema's type, so `normalizes` applies to it however
       # the key is assigned.
       #
       # ```
@@ -63,17 +65,16 @@ module ActiveModel
       # a.nickname # => "Bob"
       # ```
       def has_delegated_json(attr, **schema)
-        keys = schema.keys.map(&:to_s)
-        schema.each { |key, declaration| attribute key, SchematizedJson.type_for(declaration) }
+        types = schema.to_h { |key, declaration| [ key.to_s, SchematizedJson.type_for(declaration) ] }
+        keys = types.keys
 
-        # The values live in the JSON attribute, so the keys stay out of the record's own attributes.
-        include(Module.new do
-          define_method(:attributes)      { super().except(*keys) }
-          define_method(:attribute_names) { super() - keys }
-        end)
+        # Decorations declared before the key, like normalizes, move to the key's type and leave no attribute slot.
+        types = decorate_with_earlier_attribute_decorations(types)
+        discard_attribute_slots(keys)
+        self._delegated_json_types = ActiveSupport::Ractors.try_make_shareable(own_delegated_json_types.merge(types).freeze)
 
         # Looked up on read to pick up decorations declared later, like normalizes.
-        define_json_attribute(attr, schema) { self.class.attribute_types.slice(*keys) }
+        define_json_attribute(attr, schema) { keys.index_with { |key| self.class.delegated_json_type(key) } }
 
         keys.each do |key|
           define_method(key)       { public_send(attr).public_send(key) }
@@ -82,7 +83,72 @@ module ActiveModel
         end
       end
 
+      # The type of a delegated key. A subclass answers its own declaration, else its parent's current one, so a
+      # decoration the parent declares later reaches the subclass.
+      def delegated_json_type(key) # :nodoc:
+        key = key.to_s
+        klass = self
+        while klass.respond_to?(:_delegated_json_types)
+          types = klass._delegated_json_types
+          return types[key] if klass.own_delegated_json_types.equal?(types) && types.key?(key)
+          klass = klass.superclass
+        end
+      end
+
+      def own_delegated_json_types # :nodoc:
+        parent = superclass
+        types = _delegated_json_types
+        parent.respond_to?(:_delegated_json_types) && parent._delegated_json_types.equal?(types) ? {}.freeze : types
+      end
+
+      def decorate_delegated_json_types(names, &decorator) # :nodoc:
+        delegated, remaining = names.partition { |name| delegated_json_type(name) }
+        return names if delegated.empty?
+
+        updated = own_delegated_json_types.dup
+        delegated.each do |name|
+          key = name.to_s
+          type = decorator.call(key, updated[key] || delegated_json_type(key))
+          updated[key] = type if type
+        end
+        self._delegated_json_types = ActiveSupport::Ractors.try_make_shareable(updated.freeze)
+        remaining
+      end
+
       private
+        def pending_attribute_modification_chain
+          chain = []
+          klass = self
+          while klass.respond_to?(:pending_attribute_modifications, true)
+            chain.unshift(klass)
+            klass = klass.superclass
+          end
+          chain.flat_map { |k| k.send(:pending_attribute_modifications) }
+        end
+
+        def decorate_with_earlier_attribute_decorations(types)
+          decorators = pending_attribute_modification_chain.select do |modification|
+            modification.respond_to?(:decorator) && modification.names && !modification.outermost
+          end
+
+          types.to_h do |key, type|
+            decorators.each do |modification|
+              next unless modification.names.any? { |name| name.to_s == key }
+              type = modification.decorator.call(key, type) || type
+            end
+            [ key, type ]
+          end
+        end
+
+        # Drops the slots that earlier decorations created for the keys. A key declared with `attribute` keeps its.
+        def discard_attribute_slots(keys)
+          declared = pending_attribute_modification_chain.filter_map do |modification|
+            modification.name.to_s if modification.respond_to?(:name)
+          end
+          add_pending_attribute_modification(DiscardSlots.new(keys - declared))
+          reset_default_attributes
+        end
+
         def define_json_attribute(attr, schema, &types)
           attr_name = attr.to_s
           # Types declared by symbol have no default, so they're nulled out.
@@ -114,6 +180,13 @@ module ActiveModel
             (attributes | [attr_name]).freeze
           end
         end
+    end
+
+    # :nodoc:
+    DiscardSlots = Struct.new(:names) do
+      def apply_to(attributes)
+        names.each { |name| attributes.delete(name) }
+      end
     end
 
     # Types are declared by symbol, like :boolean, or by a default value of that type, like true.
