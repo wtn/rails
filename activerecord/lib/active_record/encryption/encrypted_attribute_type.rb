@@ -13,7 +13,7 @@ module ActiveRecord
       attr_reader :scheme, :cast_type
 
       delegate :key_provider, :downcase?, :deterministic?, :previous_schemes, :with_context, :fixed?, to: :scheme
-      delegate :accessor, :type, :freezable?, to: :cast_type
+      delegate :accessor, :type, :freezable?, :assert_valid_value, :force_equality?, :serializable?, :serialized?, to: :cast_type
 
       # #### Options
       #
@@ -37,7 +37,11 @@ module ActiveRecord
       end
 
       def value_for_enum_predicate(attribute) # :nodoc:
-        cast_type.serialize(attribute.value)
+        if EncryptedAttributeType === cast_type
+          cast_type.value_for_enum_predicate(attribute)
+        else
+          cast_type.serialize(attribute.value)
+        end
       end
 
       def deserialize(value)
