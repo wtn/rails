@@ -164,9 +164,9 @@ module ActiveStorage
       # - `:immediately` - Generate the variant synchronously when the file is uploaded. The
       #   attachment is then analyzed immediately too, unless `analyze:` says otherwise.
       #
-      # `process:` can also be a proc or the name of a method on the record, to decide per
-      # record. It's called with the record when a file is attached, and must return one of
-      # the values above:
+      # `process:` can also be a proc (called with the record) or a method name symbol on
+      # the record (called with no arguments), to decide per record when a file is
+      # attached. It must return one of the values above:
       #
       # ```
       # class User < ApplicationRecord
@@ -317,7 +317,7 @@ module ActiveStorage
       # ```
       #
       # See `has_one_attached` for available values and details. A proc or method name
-      # decides for every file attached to the record.
+      # symbol decides for each file attached to the record.
       #
       # Note: Active Storage relies on polymorphic associations, which in turn store class names in the database.
       # When renaming classes that use `has_many`, make sure to also update the class names in the
