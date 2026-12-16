@@ -252,7 +252,7 @@ module ActionView
       # </html>
       # ```
       #
-      #: (Symbol) -> bool
+      #: (Symbol | String) -> bool
       def content_for?(name)
         @view_flow.get(name).present?
       end
