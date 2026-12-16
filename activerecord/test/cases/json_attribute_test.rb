@@ -133,6 +133,8 @@ class JsonAttributeTest < ActiveRecord::TestCase
     model.reload
 
     assert_equal [1, 2], model[:settings]
+    assert_equal [1, 2], model.settings.to_h
+    assert_not_same model[:settings], model.settings.to_h
     assert_not_predicate model, :changed?
   end
 
