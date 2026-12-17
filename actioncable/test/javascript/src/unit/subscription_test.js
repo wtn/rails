@@ -27,7 +27,7 @@ module("ActionCable.Subscription", () => {
   consumerTest("#connected callback (handling reconnects)", ({server, consumer, connection, monitor, assert, done}) => {
     const subscription = consumer.subscriptions.create("chat", {
       connected({reconnected}) {
-        assert.ok(reconnected)
+        assert.strictEqual(reconnected, true)
         done()
       }
     })
