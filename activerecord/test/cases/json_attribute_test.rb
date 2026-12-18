@@ -124,8 +124,42 @@ class JsonAttributeTest < ActiveRecord::TestCase
     model = JsonDataTypeWithDelegatedSchema.create!(nickname: "Bob")
 
     assert_not_includes model.attributes, "nickname"
+    assert_not_includes model.attributes_before_type_cast, "nickname"
+    assert_not_includes JsonDataTypeWithDelegatedSchema.attribute_names, "nickname"
+    assert_not JsonDataTypeWithDelegatedSchema.has_attribute?(:nickname)
+    assert_not model.has_attribute?(:nickname)
+    assert_not_respond_to model, :nickname_changed?
+    assert_not_includes JsonDataTypeWithDelegatedSchema.inspect, "nickname:"
     assert_not_includes model.inspect, "nickname: nil"
     assert_equal "Bob", JsonDataTypeWithDelegatedSchema.new(model.attributes.except("id")).nickname
+  end
+
+  def test_has_delegated_json_type_key_does_not_activate_sti
+    klass = Class.new(ActiveRecord::Base) do
+      self.table_name = "json_data_type"
+      attribute :settings, :json
+      has_delegated_json :settings, type: :string
+    end
+
+    model = klass.create!(type: "custom")
+    assert_equal "custom", model.reload.type
+  end
+
+  def test_has_delegated_json_updated_at_key_does_not_break_cache_version
+    klass = Class.new(ActiveRecord::Base) do
+      def self.name
+        "JsonDataType"
+      end
+
+      self.table_name = "json_data_type"
+      self.cache_versioning = true
+      attribute :settings, :json
+      has_delegated_json :settings, updated_at: :string
+    end
+
+    model = klass.create!(updated_at: "2026-01-01")
+    assert_nil model.cache_version
+    assert_equal "json_data_types/#{model.id}", model.cache_key_with_version
   end
 
   def test_has_json_leaves_non_object_json_alone
@@ -135,6 +169,26 @@ class JsonAttributeTest < ActiveRecord::TestCase
 
     assert_equal [1, 2], model[:settings]
     assert_not_predicate model, :changed?
+  end
+
+  def test_has_delegated_json_after_normalizes_leaves_no_attribute_slot
+    klass = Class.new(ActiveRecord::Base) do
+      def self.name
+        "JsonDataType"
+      end
+
+      self.table_name = "json_data_type"
+      attribute :settings, :json
+      normalizes :nickname, with: -> nickname { nickname.strip }
+      has_delegated_json :settings, nickname: :string
+    end
+
+    assert_not_includes klass.attribute_names, "nickname"
+
+    model = klass.create!(nickname: "  Bob  ")
+    assert_equal "Bob", model.nickname
+    assert_not_includes model.attributes.keys, "nickname"
+    assert_equal "Bob", klass.find(model.id).nickname
   end
 
   private
