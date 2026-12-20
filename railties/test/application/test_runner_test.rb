@@ -69,6 +69,18 @@ module ApplicationTests
       assert_match "2 runs, 2 assertions, 0 failures", output
     end
 
+    def test_brace_glob_with_absolute_and_dot_paths_mixed_with_a_line_filter
+      create_test_file :models, "foo"
+      create_test_file :controllers, "bar"
+      create_test_file "controllers/admin", "baz"
+
+      output = run_test_command("test/models/foo_test.rb:4 {#{app_path}/test/controllers/bar_test.rb,#{app_path}/test/controllers/admin/baz_test.rb}")
+      assert_match "3 runs, 3 assertions, 0 failures", output
+
+      output = run_test_command("test/models/foo_test.rb:4 test/controllers/{.,admin}/*_test.rb")
+      assert_match "3 runs, 3 assertions, 0 failures", output
+    end
+
     def test_literal_paths_with_brackets_mixed_with_a_line_filter
       create_test_file :models, "foo"
       create_test_file "models/[ab]", "bar"

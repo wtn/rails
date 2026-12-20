@@ -96,19 +96,31 @@ module Rails
         private
           def extract_filters(argv)
             # Extract absolute and relative paths but skip -n /.*/ regexp filters.
-            argv.filter_map do |path|
+            entries = argv.filter_map do |path|
               path = path.tr("\\", "/")
               if line_suffix = path.slice!(/(:\d+(?:-\d+)?)+\z/)
                 lines = line_suffix.delete_prefix(":").split(":")
-                filters << [path, lines]
               elsif Dir.exist?(path)
                 path = "#{escape_glob(path)}/**/*_test.rb"
               end
 
               pattern = File.file?(path) ? escape_glob(path) : path
-              filters << [File.expand_path(pattern, escape_glob(Dir.pwd)), []] unless lines
-              pattern
+              [path, pattern, lines]
             end
+
+            if entries.any? { |_, _, lines| lines }
+              entries.each do |path, pattern, lines|
+                if lines
+                  filters << [path, lines]
+                elsif File.file?(path)
+                  filters << [path, []]
+                else
+                  list_tests([pattern]).each { |file| filters << [file, []] }
+                end
+              end
+            end
+
+            entries.map { |_, pattern, _| pattern }
           end
 
           def escape_glob(path)
@@ -156,12 +168,32 @@ module Rails
       def initialize(runnable, filter, patterns)
         @runnable = runnable
         @named_filter = derive_named_filter(filter)
-        @filters = [ @named_filter, *derive_line_filters(patterns) ].compact
+        @whole_files = {}
+        @file_filters = {}
+
+        patterns.each do |file, lines|
+          next unless file
+
+          expanded = File.expand_path(file)
+          if lines.empty?
+            @whole_files[expanded] = true
+          else
+            filters = (@file_filters[expanded] ||= [])
+            lines.each { |line| filters << Filter.new(@runnable, expanded, line) }
+          end
+        end
       end
 
       # minitest uses === to find matching filters.
       def ===(method)
-        @filters.any? { |filter| filter === method }
+        return true if @named_filter && @named_filter === method
+        return false unless @runnable.method_defined?(method)
+
+        source_file = @runnable.instance_method(method).source_location&.first
+        return false unless source_file
+        return true if @whole_files[source_file]
+
+        @file_filters[source_file]&.any? { |filter| filter === method } || false
       end
 
       private
@@ -172,16 +204,6 @@ module Rails
             Regexp.new $1
           elsif filter.is_a?(String)
             filter
-          end
-        end
-
-        def derive_line_filters(patterns)
-          patterns.flat_map do |file, lines|
-            if lines.empty?
-              Filter.new(@runnable, file, nil) if file
-            else
-              lines.map { |line| Filter.new(@runnable, file, line) }
-            end
           end
         end
     end
@@ -200,7 +222,7 @@ module Rails
         return unless @runnable.method_defined?(method)
 
         method = @runnable.instance_method(method)
-        return false unless matches_file?(method.source_location&.first)
+        return false unless method.source_location&.first == @file
         return true unless @line_range
 
         _, test_range = definition_for(method)
@@ -208,14 +230,6 @@ module Rails
       end
 
       private
-        def matches_file?(path)
-          if @line_range
-            path == @file
-          else
-            path && File.fnmatch?(@file, path, File::FNM_PATHNAME | File::FNM_EXTGLOB)
-          end
-        end
-
         def definition_for(method)
           TestParser.definition_for(method)
         end
