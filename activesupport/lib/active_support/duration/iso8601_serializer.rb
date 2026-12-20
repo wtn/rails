@@ -46,7 +46,9 @@ module ActiveSupport
           # Convert weeks to days and remove weeks if mixed with date parts,
           # or if they have a fraction that must be carried into smaller parts
           if week_mixed_with_date?(parts) || (fractional?(parts[:weeks]) && parts.size > 1)
-            parts[:days] += parts.delete(:weeks) * SECONDS_PER_WEEK / SECONDS_PER_DAY
+            weeks = to_rational(parts.delete(:weeks))
+            carried = to_rational(parts[:days]) + weeks * SECONDS_PER_WEEK / SECONDS_PER_DAY
+            parts[:days] = normalize_carried(carried)
           end
 
           carry_fractions(parts)
@@ -63,12 +65,22 @@ module ActiveSupport
           CARRIES.each do |part, (smaller, ratio)|
             next if part == last || !fractional?(parts[part])
 
-            value = Rational(parts[part].to_s)
+            value = to_rational(parts[part])
             whole = value.truncate
             parts[part] = whole
-            carried = parts[smaller] + (value - whole) * ratio
-            parts[smaller] = fractional?(carried) ? carried : carried.to_i
+            carried = to_rational(parts[smaller]) + (value - whole) * ratio
+            parts[smaller] = normalize_carried(carried)
           end
+        end
+
+        def to_rational(number)
+          return number unless number.finite?
+
+          number.is_a?(Float) ? Rational(number.to_s) : number.to_r
+        end
+
+        def normalize_carried(value)
+          value.is_a?(Rational) && value.denominator == 1 ? value.to_i : value
         end
 
         def fractional?(number)

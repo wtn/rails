@@ -740,6 +740,33 @@ class DurationTest < ActiveSupport::TestCase
     end
   end
 
+  def test_iso8601_output_carries_fractions_without_float_drift
+    expectations = [
+      ["PT2.7H",       0.1.days + 0.3.hours],
+      ["PT2H42M1S",    0.1.days + 0.3.hours + 1.second],
+      ["PT-2H-42M-1S", -0.1.days - 0.3.hours - 1.second],
+      ["PT2H6M1S",     0.1.days - 0.3.hours + 1.second],
+      ["P0.9D",        0.1.weeks + 0.2.days],
+      ["P1D",          0.1.weeks + 0.3.days],
+      ["PT21H36M1S",   0.1.weeks + 0.2.days + 1.second],
+      ["PT0.9M",       0.01.hours + 0.3.minutes],
+      ["PT55S",        0.01.hours + 0.3.minutes + 1.second],
+      ["PT2H42M1S",    Rational(1, 10).days + 0.3.hours + 1.second],
+    ]
+    expectations.each do |expected_output, duration|
+      assert_equal expected_output, duration.iso8601, expected_output.inspect
+      assert_equal duration, ActiveSupport::Duration.parse(duration.iso8601), expected_output.inspect
+    end
+
+    assert_equal "PT0.9S", (0.01.minutes + 0.3.seconds).iso8601
+  end
+
+  def test_iso8601_output_with_non_finite_parts
+    assert_equal "PTInfinityH", (0.5.days + Float::INFINITY.hours).iso8601
+    assert_equal "PTNaNH", (0.5.days + Float::NAN.hours).iso8601
+    assert_equal "PInfinityD", (Float::INFINITY.weeks + 1.day).iso8601
+  end
+
   def test_iso8601_output_in_ractor
     assert_equal "PT1H45M", on_ractor { (1.5.hours + 15.minutes).iso8601 }
   end
