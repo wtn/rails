@@ -182,18 +182,23 @@ module ActiveRecord
         /\A(?:[(\s]|#{COMMENT_REGEX})*#{Regexp.union(*parts)}/
       end
 
-      def self.find_cmd(commands) # :nodoc:
+      def self.find_cmd(commands, path_separator: File::PATH_SEPARATOR) # :nodoc:
         commands = Array(commands)
 
-        # Keep trailing empty PATH entries, which refer to the current directory on Unix.
-        dirs_on_path = ENV["PATH"].to_s.split(File::PATH_SEPARATOR, -1)
+        dirs_on_path = if path_separator == ":"
+          # Keep trailing empty PATH entries, which refer to the current directory on Unix.
+          ENV["PATH"].to_s.split(path_separator, -1).map { |path| path.empty? ? "." : path }
+        else
+          ENV["PATH"].to_s.split(path_separator).reject(&:empty?)
+        end
+
         unless (ext = RbConfig::CONFIG["EXEEXT"]).empty?
           commands = commands.map { |cmd| "#{cmd}#{ext}" }
         end
 
-        commands.each do |cmd|
-          dirs_on_path.each do |path|
-            full_path_command = File.join(path.empty? ? "." : path, cmd)
+        dirs_on_path.each do |path|
+          commands.each do |cmd|
+            full_path_command = File.join(path, cmd)
             begin
               stat = File.stat(full_path_command)
             rescue SystemCallError

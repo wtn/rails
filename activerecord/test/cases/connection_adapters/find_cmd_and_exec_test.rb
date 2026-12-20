@@ -28,7 +28,13 @@ module ActiveRecord
         assert_equal client_path("second"), AbstractAdapter.find_cmd(%w[first second])
       end
 
-      def test_find_cmd_respects_command_order_across_directories
+      def test_find_cmd_respects_command_order_within_a_directory
+        put_on_path("first", "second")
+
+        assert_equal client_path("first"), AbstractAdapter.find_cmd(%w[first second])
+      end
+
+      def test_find_cmd_respects_path_order_across_directories
         put_on_path("second")
         Dir.mktmpdir do |other_dir|
           first = File.join(other_dir, "first#{RbConfig::CONFIG["EXEEXT"]}")
@@ -36,18 +42,30 @@ module ActiveRecord
           File.chmod(0755, first)
           ENV["PATH"] = [@stubbed_path, other_dir].join(File::PATH_SEPARATOR)
 
-          assert_equal first, AbstractAdapter.find_cmd(%w[first second])
+          assert_equal client_path("second"), AbstractAdapter.find_cmd(%w[first second])
         end
       end
 
-      def test_find_cmd_treats_empty_path_entries_as_the_current_directory
+      def test_find_cmd_treats_empty_path_entries_as_the_current_directory_on_unix
         put_on_path("first")
 
         Dir.chdir(@stubbed_path) do
           [["", "missing"], ["missing", "", "other"], ["missing", ""]].each do |entries|
-            ENV["PATH"] = entries.join(File::PATH_SEPARATOR)
+            ENV["PATH"] = entries.join(":")
 
-            assert_equal "./first#{RbConfig::CONFIG["EXEEXT"]}", AbstractAdapter.find_cmd("first")
+            assert_equal "./first#{RbConfig::CONFIG["EXEEXT"]}", AbstractAdapter.find_cmd("first", path_separator: ":")
+          end
+        end
+      end
+
+      def test_find_cmd_ignores_empty_path_entries_on_windows
+        put_on_path("first")
+
+        Dir.chdir(@stubbed_path) do
+          [["", "missing"], ["missing", "", "other"], ["missing", ""]].each do |entries|
+            ENV["PATH"] = entries.join(";")
+
+            assert_nil AbstractAdapter.find_cmd("first", path_separator: ";")
           end
         end
       end
