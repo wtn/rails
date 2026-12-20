@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "cases/helper"
+require "active_support/core_ext/object/with"
+require "active_support/testing/ractors_assertions"
 
 class Account
   include ActiveModel::Attributes
@@ -256,6 +258,8 @@ class AccountWithNormalization
 end
 
 class SchematizedJsonNormalizationTest < ActiveModel::TestCase
+  include ActiveSupport::Testing::RactorsAssertions
+
   setup do
     @account = AccountWithNormalization.new
   end
@@ -293,13 +297,8 @@ class SchematizedJsonNormalizationTest < ActiveModel::TestCase
     assert_equal 6, AccountWithNormalization.normalize_value_for(:invites, "3")
   end
 
-  test "normalize_value_for works in a Ractor with delegated keys" do
-    skip unless defined?(Ractor) && RUBY_VERSION >= "4.0"
-
-    previous = ActiveSupport::Ractors.unshareable_proc_action
-    begin
-      ActiveSupport::Ractors.unshareable_proc_action = :raise
-
+  test "delegated key types are Ractor shareable" do
+    ActiveSupport::Ractors.with(unshareable_proc_action: :raise) do
       klass = Class.new do
         include ActiveModel::Model
         include ActiveModel::Attributes
@@ -309,14 +308,21 @@ class SchematizedJsonNormalizationTest < ActiveModel::TestCase
         attribute :count, :integer
         attribute :flags
         has_delegated_json :flags, nickname: :string
-        normalizes :nickname, with: Ractor.shareable_proc { |value| value.strip }
+        normalizes :nickname, with: ->(value) { value.strip }
       end
 
-      klass.attribute_types
-      assert_equal 5, Ractor.new(klass) { |k| k.normalize_value_for(:count, "5") }.value
-      assert_equal "Bob", Ractor.new(klass) { |k| k.normalize_value_for(:nickname, "  Bob  ") }.value
-    ensure
-      ActiveSupport::Ractors.unshareable_proc_action = previous
+      assert_ractor_shareable klass.attribute_types
+      assert_ractor_shareable klass._delegated_json_types
+      assert_equal 5, klass.normalize_value_for(:count, "5")
+      assert_equal "Bob", klass.normalize_value_for(:nickname, "  Bob  ")
+
+      # Prior to 4.1 exiting single ractor mode breaks require decorators:
+      # - https://bugs.ruby-lang.org/issues/22263
+      # - https://github.com/fxn/zeitwerk/pull/344
+      if RUBY_VERSION >= "4.1"
+        assert_equal 5, on_ractor(klass) { |k| k.normalize_value_for(:count, "5") }
+        assert_equal "Bob", on_ractor(klass) { |k| k.normalize_value_for(:nickname, "  Bob  ") }
+      end
     end
   end
 

@@ -133,6 +133,10 @@ module ActiveModel
       false
     end
 
+    def from_database? # :nodoc:
+      false
+    end
+
     def has_been_read?
       defined?(@value)
     end
@@ -196,6 +200,10 @@ module ActiveModel
       end
 
       class FromDatabase < Attribute # :nodoc:
+        def from_database?
+          true
+        end
+
         def type_cast(value)
           type.deserialize(value)
         end

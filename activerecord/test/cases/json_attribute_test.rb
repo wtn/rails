@@ -191,6 +191,24 @@ class JsonAttributeTest < ActiveRecord::TestCase
     assert_equal "Bob", klass.find(model.id).nickname
   end
 
+  def test_has_delegated_json_preserves_existing_database_column
+    klass = Class.new(ActiveRecord::Base) do
+      self.table_name = "json_data_type"
+      attribute :settings, :json
+      normalizes :payload, with: -> payload { payload.strip }
+      has_delegated_json :settings, payload: :string
+    end
+
+    assert_includes klass.attribute_names, "payload"
+    assert klass.has_attribute?(:payload)
+
+    model = klass.create!(payload: "  from_json  ")
+    assert_equal "from_json", model.payload
+    model.write_attribute(:payload, "  from_column  ")
+    model.save!
+    assert_equal "from_column", klass.find(model.id).read_attribute(:payload)
+  end
+
   private
     def column_type
       :string

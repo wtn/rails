@@ -69,8 +69,8 @@ module ActiveModel
         keys = types.keys
 
         # Decorations declared before the key, like normalizes, move to the key's type and leave no attribute slot.
-        types = decorate_with_earlier_attribute_decorations(types)
-        discard_attribute_slots(keys)
+        types, decorated_keys = decorate_with_earlier_attribute_decorations(types)
+        discard_attribute_slots(decorated_keys)
         self._delegated_json_types = ActiveSupport::Ractors.try_make_shareable(own_delegated_json_types.merge(types).freeze)
 
         # Looked up on read to pick up decorations declared later, like normalizes.
@@ -131,21 +131,30 @@ module ActiveModel
             modification.respond_to?(:decorator) && modification.names && !modification.outermost
           end
 
-          types.to_h do |key, type|
+          decorated_keys = []
+          decorated = types.to_h do |key, type|
             decorators.each do |modification|
               next unless modification.names.any? { |name| name.to_s == key }
+              decorated_keys << key
               type = modification.decorator.call(key, type) || type
             end
             [ key, type ]
           end
+
+          [ decorated, decorated_keys.uniq ]
         end
 
-        # Drops the slots that earlier decorations created for the keys. A key declared with `attribute` keeps its.
+        # Drops the slots that earlier decorations created for the keys. Keys declared with `attribute` or backed by columns keep their slots.
         def discard_attribute_slots(keys)
+          return if keys.empty?
+
           declared = pending_attribute_modification_chain.filter_map do |modification|
             modification.name.to_s if modification.respond_to?(:name)
           end
-          add_pending_attribute_modification(DiscardSlots.new(keys - declared))
+          to_discard = keys - declared
+          return if to_discard.empty?
+
+          add_pending_attribute_modification(DiscardSlots.new(to_discard))
           reset_default_attributes
         end
 
@@ -185,7 +194,9 @@ module ActiveModel
     # :nodoc:
     DiscardSlots = Struct.new(:names) do
       def apply_to(attributes)
-        names.each { |name| attributes.delete(name) }
+        names.each do |name|
+          attributes.delete(name) unless attributes[name]&.from_database?
+        end
       end
     end
 
