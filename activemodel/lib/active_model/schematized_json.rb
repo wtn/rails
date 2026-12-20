@@ -164,7 +164,7 @@ module ActiveModel
       end
 
       def to_h
-        @data.dup
+        @data.is_a?(Hash) ? @data.transform_values(&:dup) : @data.dup
       end
 
       private

@@ -214,8 +214,10 @@ class SchematizedJsonTest < ActiveModel::TestCase
 
   test "to_h returns a copy" do
     @account.settings.to_h["max_invites"] = "lots"
+    @account.settings.to_h["greeting"] << "!"
 
     assert_equal 10, @account.settings.max_invites
+    assert_equal "Hello!", @account.settings.greeting
     assert_not @account.changed?
   end
 
