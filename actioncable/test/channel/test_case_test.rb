@@ -354,7 +354,7 @@ class DeliverBroadcastTestChannel < ActionCable::Channel::Base
     stream_for User.new(params[:id])
 
     stream_from "visible_#{params[:id]}", coder: ActiveSupport::JSON do |message|
-      transmit message.except("visibility") unless message["visibility"] == "hidden"
+      transmit message.except("visibility") unless params[:muted] || message["visibility"] == "hidden"
     end
 
     stream_from "raw_#{params[:id]}", ->(message) { transmit({ "raw" => message }) }
@@ -421,6 +421,22 @@ class DeliverBroadcastTestChannelTest < ActionCable::Channel::TestCase
     end
 
     assert_equal "Stream chat_6 has not been started", error.message
+    assert_empty transmissions
+  end
+
+  def test_deliver_broadcast_after_resubscribe_does_not_invoke_previous_handler
+    subscribe id: 5
+
+    deliver_broadcast "chat_5", { text: "Hi" }
+
+    assert_equal [{ "text" => "Hi" }], transmissions
+  end
+
+  def test_deliver_broadcast_after_resubscribe_with_overridden_params
+    subscribe id: 5, muted: true
+
+    deliver_broadcast "visible_5", { text: "Hi", visibility: "public" }
+
     assert_empty transmissions
   end
 end
